@@ -25,6 +25,7 @@ let ghMode = "ok"; // ok | notfound | ratelimited
 let chocoMode = "ok"; // ok | notfound | blocked | odataonly
 let ciscoMode = "ok"; // ok | blocked | garbage
 let tenableMode = "ok"; // ok | badjson | norel | empty
+let zscalerMode = "ok"; // ok | notfound-all | badjson | noentries
 let wingetMode = "ok"; // ok | notfound
 const hookCalls = [];
 let wecomMode = "ok"; // ok | bizerror(HTTP 200 但业务 errcode 非 0)
@@ -178,6 +179,56 @@ globalThis.fetch = async (input, init) => {
       "ManifestType: installer",
     ].join("\n");
     return new Response(yaml, { status: 200, headers: { "content-type": "text/plain" } });
+  }
+  // Zscaler 帮助中心同源 JSON:按 url_alias 年份 + OS/版本线参数返回
+  if (u.startsWith("https://help.zscaler.com/zapi/fetch-data?")) {
+    const q = new URL(u).searchParams;
+    const alias = q.get("url_alias") || "";
+    const year = (alias.match(/summary-(\d{4})$/) || [])[1] || "";
+    const os = q.get("applicable_category") || "Windows";
+    const line = q.get("applicable_parent_version") || "all";
+    if (zscalerMode === "badjson") return new Response("<html>oops</html>", { status: 200 });
+    // 只有 2026 年有文章(其它年份按官方行为返回 Page Not Found)
+    if (zscalerMode === "notfound-all" || year !== "2026") {
+      return new Response(JSON.stringify({
+        data: { body: { title: "Page Not Found", message: "not found" } },
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (zscalerMode === "noentries") {
+      return new Response(JSON.stringify({ data: { body: { release_notes: { subordinateCategories: {} } } } }),
+        { status: 200, headers: { "content-type": "application/json" } });
+    }
+    const mk = (date, rows) => ({
+      title: date,
+      rn_version: rows.map((v) => ({ [v]: v, date })),
+      release: {
+        available: rows.map((v) => ({
+          version: v,
+          title: `Release Available: Client Connector ${v} for ${os}`,
+          entries: [],
+        })),
+      },
+    });
+    // 固定样本:同日多版本 + 跨日;Zscaler 只在 Windows 下返回数据,其它 OS 返回同一结构(便于断言 OS 传参生效)
+    const entries = {
+      "2026-11-30": mk("2026-11-30", ["4.8.0.353", "4.8.0.300"]),
+      "2026-11-25": mk("2026-11-25", ["4.8.0.284", "4.9.0.540"]),
+      "2026-11-03": mk("2026-11-03", ["4.8.0.267"]),
+    };
+    const sub = { all: "All", "5.0": "5.0", "4.9": "4.9", "4.8": "4.8", "4.7": "4.7" };
+    return new Response(JSON.stringify({
+      data: {
+        info: { status: 200, url: alias },
+        body: {
+          title: year ? `Client Connector App Release Summary (${year})` : "Page Not Found",
+          release_notes: {
+            mainCategories: { 2891: "Windows", 2896: "macOS" },
+            subordinateCategories: sub,
+            entries,
+          },
+        },
+      },
+    }), { status: 200, headers: { "content-type": "application/json" } });
   }
   // Tenable 下载页 JSON:分组键名带版本 + 文件项 version 字段 + Plugins Archive 干扰项
   if (u === "https://www.tenable.com/downloads/api/v2/pages/nessus-agents") {
@@ -645,6 +696,102 @@ await test("官方自查:Tenable 接口异常时给出明确错误", async () =>
     if (!msg.includes(expect)) throw new Error(`${mode} 错误信息不符:${msg}`);
   }
   tenableMode = "ok";
+  await call("/api/apps/" + created.id, { method: "DELETE" });
+});
+
+await test("官方自查内置预设:Zscaler 选项定义与动态候选", async () => {
+  const d = await bodyOf(await call("/api/official-presets"));
+  const p = (d.presets || []).find((x) => x.id === "zscaler-client-connector");
+  if (!p) throw new Error("预设列表缺少 zscaler-client-connector");
+  assertEq(p.name, "Zscaler Client Connector", "名称");
+  assertEq(p.mode, "zscaler-notes", "抓取方式");
+  const os = (p.options || []).find((o) => o.key === "os");
+  const line = (p.options || []).find((o) => o.key === "versionLine");
+  assertEq(os && os.default, "Windows", "OS 默认 Windows");
+  assertEq(os.choices.length, 6, "OS 六项");
+  assertEq(line && line.default, "4.8", "版本线默认 4.8");
+
+  // 动态候选接口:返回接口里的版本线
+  zscalerMode = "ok";
+  const live = await bodyOf(await call("/api/official-presets/zscaler-client-connector/options"));
+  const liveLine = (live.options || []).find((o) => o.key === "versionLine");
+  // 动态候选的 choices 是字符串数组(前端统一按字符串渲染)
+  const vals = (liveLine && liveLine.choices || []).map((c) => (typeof c === "string" ? c : c.value));
+  if (!vals.includes("4.8")) throw new Error("动态候选缺少 4.8,实际: " + vals.join(","));
+  assertEq((live.options || []).length, 2, "两组选项");
+  assertEq(liveLine.default, "4.8", "动态候选默认 4.8");
+});
+
+await test("官方自查:Zscaler 取所选版本线的最新版本(含 OS/版本线传参)", async () => {
+  zscalerMode = "ok";
+  const created = await bodyOf(await call("/api/apps", post({
+    name: "Zscaler Client Connector", channel: "official", officialPreset: "zscaler-client-connector",
+    version: "4.8.0.284",
+    presetOptions: { os: "Windows", versionLine: "4.8" },
+  })));
+  assertEq(created.presetOptions.os, "Windows", "选项已保存 os");
+  assertEq(created.presetOptions.versionLine, "4.8", "选项已保存 versionLine");
+
+  const res = await call("/api/apps/" + created.id + "/refresh", { method: "POST" });
+  assertEq(res.status, 200, "状态码");
+  const app = await bodyOf(res);
+  // 4.8 线内最高是 4.8.0.353(4.9.0.540 不在该线)
+  assertEq(app.latestVersion, "4.8.0.353", "取 4.8 线最新");
+  if (!/release-summary-\d{4}$/.test(app.releaseUrl)) throw new Error("来源应指向年度 Release Summary:" + app.releaseUrl);
+  if (!app.publishedAt) throw new Error("应带发布日期");
+  await call("/api/apps/" + created.id, { method: "DELETE" });
+});
+
+await test("官方自查:Zscaler 选项校验(非法值回默认)与版本线 all", async () => {
+  zscalerMode = "ok";
+  const created = await bodyOf(await call("/api/apps", post({
+    name: "Zscaler all", channel: "official", officialPreset: "zscaler-client-connector",
+    version: "0.0.1",
+    presetOptions: { os: "NotAnOS", versionLine: "9.9" }, // 都是非法值
+  })));
+  assertEq(created.presetOptions.os, "Windows", "非法 OS 回退默认");
+  assertEq(created.presetOptions.versionLine, "4.8", "非法版本线回退默认");
+
+  const res = await call("/api/apps/" + created.id + "/refresh", { method: "POST" });
+  assertEq(res.status, 200, "刷新成功");
+  assertEq((await bodyOf(res)).latestVersion, "4.8.0.353", "默认组合的结果");
+  await call("/api/apps/" + created.id, { method: "DELETE" });
+});
+
+await test("官方自查:Zscaler 年份文章不存在时回退上一年", async () => {
+  // mock 只为 2026 提供数据;把系统时间视角外的年份都被拒 → 验证回退逻辑
+  zscalerMode = "ok";
+  const created = await bodyOf(await call("/api/apps", post({
+    name: "Zscaler fallback", channel: "official", officialPreset: "zscaler-client-connector",
+    presetOptions: { os: "Windows", versionLine: "all" },
+  })));
+  const res = await call("/api/apps/" + created.id + "/refresh", { method: "POST" });
+  // 当前年份若为 2026 直接命中;否则回退到 2026(循环最多 3 年)
+  assertEq(res.status, 200, "状态码");
+  const app = await bodyOf(res);
+  if (!app.latestVersion) throw new Error("应取到版本");
+  if (!/release-summary-2026$/.test(app.releaseUrl)) throw new Error("应回退到有数据的年份:" + app.releaseUrl);
+  await call("/api/apps/" + created.id, { method: "DELETE" });
+});
+
+await test("官方自查:Zscaler 全部年份缺文/非 JSON 时给出明确错误", async () => {
+  const created = await bodyOf(await call("/api/apps", post({
+    name: "Zscaler 异常", channel: "official", officialPreset: "zscaler-client-connector",
+    presetOptions: { os: "Windows", versionLine: "4.8" },
+  })));
+  zscalerMode = "notfound-all";
+  let res = await call("/api/apps/" + created.id + "/refresh", { method: "POST" });
+  assertEq(res.status, 502, "缺文状态码");
+  let msg = (await bodyOf(res)).error || "";
+  if (!msg.includes("年度 Release Summary 文章不存在")) throw new Error("缺文错误不符:" + msg);
+
+  zscalerMode = "badjson";
+  res = await call("/api/apps/" + created.id + "/refresh", { method: "POST" });
+  assertEq(res.status, 502, "非 JSON 状态码");
+  msg = (await bodyOf(res)).error || "";
+  if (!msg.includes("不是合法 JSON")) throw new Error("非 JSON 错误不符:" + msg);
+
+  zscalerMode = "ok";
   await call("/api/apps/" + created.id, { method: "DELETE" });
 });
 

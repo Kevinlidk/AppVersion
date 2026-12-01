@@ -21,6 +21,7 @@
     - **Microsoft .NET 10.0** —— .NET 10.0 通道的最新补丁版本
     - **Cisco Secure Client** —— 解析官方 [Release Notes](https://www.cisco.com/c/en/us/td/docs/security/vpn_client/anyconnect/Cisco-Secure-Client-5/release/notes/release-notes-cisco-secure-client-5-1.html),从 `Cisco Secure Client <a.b.c.d>` 提取全部客户端版本并取最高值(页面里的 `Zero Trust Access—5.1.20.7023` 这类模块版本因缺少完整前缀会被自动排除);页面结构变化或站点 403 时给出明确错误
     - **Tenable Nessus Agent** —— 读取官方[下载页](https://www.tenable.com/downloads/nessus-agents)同源的公开 JSON(`/downloads/api/v2/pages/nessus-agents`),从 `releases.latest` 的分组键名(`Nessus Agents - <version>`)与文件项 `version` 字段交叉取值并排序;`Plugins Archive` 这类 `version: null` 的插件归档会被自动排除。接口结构变化、非 JSON、缺少 `releases.latest` 时给出明确错误
+    - **Zscaler Client Connector** —— 解析官方[年度 Release Summary](https://help.zscaler.com/zscaler-client-connector/client-connector-app-release-summary-2026)(同源数据接口 `/zapi/fetch-data`)。**年份由当前日期自动推导**,该年度文章尚未发布时自动回退上一年;选中后出现两个下拉:**操作系统**(默认 `Windows`,可选 Windows/macOS/iOS/Android/ChromeOS/Linux)与**应用版本线**(默认 `4.8`,候选从接口 `subordinateCategories` 动态读取,新增版本线无需改代码)。两项作为筛选参数随应用保存(`presetOptions`),修改后下次检查即按新条件取最新
     - 想新增内置应用?在 `src/worker.js` 的 `OFFICIAL_PRESETS` 数组里加一条配置即可(前端通过 `GET /api/official-presets` 动态读取,无需改前端);仍可随时点「改为手动填写」回到自定义 API 模式
     - 旧版独立的 `cisco` 渠道已并入此列表:历史数据在读取时自动迁移为 `official` + `officialPreset`,无需手工处理
   - **手动维护**:官网无查询途径的应用直接手动记录版本号
@@ -407,7 +408,7 @@ npm install
 npm run dev      # 注入 KV 后启动 wrangler dev,地址 http://localhost:8787(需 .dev.vars 中有 KV_NAMESPACE_ID)
 npm run serve    # 或用轻量预览服务器(KV 内存模拟,GitHub/Chocolatey 返回示例数据;
                  #   curl -X POST http://127.0.0.1:8799/__run-check 可手动触发一次定时检查)
-npm test         # API + 定时推送冒烟测试(离线,100 项)
+npm test         # API + 定时推送冒烟测试(离线,105 项)
 ```
 
 > 本地预览也可传入真实环境变量以验证完整链路,例如:

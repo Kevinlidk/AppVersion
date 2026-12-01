@@ -748,6 +748,16 @@
   }
   .preset-check { color: var(--accent); font-weight: 800; font-size: 14px; flex-shrink: 0; }
   .preset-empty { font-size: 12.5px; color: var(--muted); padding: 4px 2px; }
+  /* 预设可选项行(如 Zscaler 的 OS / 版本线) */
+  .preset-options {
+    display: grid; gap: 8px; margin-top: 10px;
+    padding-top: 10px; border-top: 1px dashed var(--border);
+  }
+  .preset-options .opt-row { display: flex; align-items: center; gap: 8px; }
+  .preset-options .opt-row > span {
+    font-size: 12.5px; color: var(--muted); flex-shrink: 0; min-width: 88px;
+  }
+  .preset-options select { flex: 1; min-width: 0; }
   .link-row code {
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     font-size: 11px; padding: 1px 4px; border-radius: 4px;
@@ -899,6 +909,8 @@
           <button type="button" id="presetClearBtn" class="link-btn hidden" data-i18n="preset_clear">改为手动填写</button>
         </div>
         <div id="presetList" class="preset-list"></div>
+        <!-- 预设可选项(如 Zscaler 的 OS / 版本线):选中带选项的预设时出现 -->
+        <div id="presetOptions" class="preset-options hidden"></div>
       </div>
       <label><span data-i18n="official_url">官方 API 地址(https)</span>
         <input name="officialUrl" id="officialUrlInput" maxlength="500" autocapitalize="off" spellcheck="false" placeholder="https://example.com/api/releases.json">
@@ -2643,6 +2655,7 @@ let pendingDownloads = [];
 let officialPresets = [];
 /** 当前选中的预设 id(空 = 手动填写官方 API) */
 let selectedPreset = "";
+let presetOptions = {}; // 预设可选项(如 Zscaler 的 os / versionLine)
 
 /** Cisco 专属渠道的固定来源页(与 Worker 端常量保持一致) */
 const CISCO_NOTES_URL =
@@ -2724,6 +2737,8 @@ function renderPresets() {
 function applyPreset(id) {
   const p = officialPresets.find((x) => x.id === id);
   if (!p) return;
+  // 切到另一个预设时清空旧选项,由新预设的默认值接管
+  if (selectedPreset !== p.id) presetOptions = {};
   selectedPreset = p.id;
   if (!form.name.value.trim()) form.name.value = p.name;
   $("#officialUrlInput").value = p.officialUrl || "";
@@ -2733,17 +2748,58 @@ function applyPreset(id) {
   $("#officialUrlInput").readOnly = manual;
   $("#jsonPathInput").readOnly = manual;
   renderPresets();
+  renderPresetOptions();
   syncChannelUi();
+}
+
+/** 预设可选项(OS / 版本线):选中带 options 的预设时渲染下拉,并拉取动态候选 */
+function renderPresetOptions() {
+  const box = $("#presetOptions");
+  if (!box) return;
+  const p = selectedPreset ? officialPresets.find((x) => x.id === selectedPreset) : null;
+  const opts = (p && Array.isArray(p.options)) ? p.options : [];
+  if (!opts.length) {
+    box.classList.add("hidden");
+    box.innerHTML = "";
+    return;
+  }
+  box.innerHTML = opts.map((o) => {
+    const label = (o.label && (o.label[lang] || o.label.zh)) || o.key;
+    const choices = Array.isArray(o.choices) ? o.choices : [];
+    const current = presetOptions[o.key] ?? o.default ?? (choices[0] && choices[0].value) ?? "";
+    const items = choices.map((c) => {
+      const val = typeof c === "string" ? c : c.value;
+      const text = typeof c === "string" ? c : (c.label || c.value);
+      return `<option value="${esc(val)}"${val === current ? " selected" : ""}>${esc(text)}</option>`;
+    }).join("");
+    return `<div class="opt-row"><span>${esc(label)}</span>` +
+      `<select data-opt="${esc(o.key)}">${items}</select></div>`;
+  }).join("");
+  box.classList.remove("hidden");
+}
+
+/** 拉取预设的动态选项候选(如 Zscaler 版本线),失败静默回退到静态候选 */
+async function loadPresetOptions(id) {
+  const p = officialPresets.find((x) => x.id === id);
+  if (!p || !Array.isArray(p.options) || !p.options.length) return;
+  try {
+    const d = await api("/api/official-presets/" + encodeURIComponent(id) + "/options");
+    if (!d || !Array.isArray(d.options)) return;
+    p.options = d.options; // 就地更新,重新渲染即可
+    renderPresetOptions();
+  } catch { /* 用静态候选,不打扰用户 */ }
 }
 
 /** 取消预设,回到手动填写官方 API */
 function clearPreset() {
   selectedPreset = "";
+  presetOptions = {};
   $("#officialUrlInput").readOnly = false;
   $("#jsonPathInput").readOnly = false;
   $("#officialUrlInput").value = "";
   $("#jsonPathInput").value = "";
   renderPresets();
+  renderPresetOptions();
 }
 
 function syncChannelUi() {
@@ -2763,6 +2819,7 @@ function syncChannelUi() {
     $("#officialUrlInput").readOnly = manual;
     $("#jsonPathInput").readOnly = manual;
     renderPresets();
+    renderPresetOptions();
   }
   if (needsSource) {
     $("#sourceLabelText").textContent = m.label();
@@ -2787,6 +2844,9 @@ function openDialog(app) {
   $("#jsonPathInput").value = app ? (app.jsonPath || "") : "";
   // 回填已选内置预设:否则编辑预设型应用时卡片不高亮、专用型输入框也不会锁定
   selectedPreset = app && app.officialPreset ? app.officialPreset : "";
+  presetOptions = (app && app.presetOptions && typeof app.presetOptions === "object")
+    ? { ...app.presetOptions }
+    : {};
   $("#iconUrlInput").value = app ? (app.iconUrl || "") : "";
   $("#appUrlInput").value = app ? (app.appUrl || "") : "";
   $("#downloadUrlInput").value = app ? (app.downloadUrl || "") : "";
@@ -2807,6 +2867,8 @@ $("#downloadUrlInput").addEventListener("input", () => { pendingDownloads = []; 
     ).join("");
   sel.value = app && app.groupId ? app.groupId : "";
   syncChannelUi();
+  // 编辑预设型应用时刷新动态候选(如 Zscaler 版本线随年份变化)
+  if (selectedPreset) loadPresetOptions(selectedPreset);
   dlg.showModal();
 }
 
@@ -2822,7 +2884,10 @@ form.channel.addEventListener("change", () => {
 
 $("#presetList").addEventListener("click", (e) => {
   const item = e.target.closest(".preset-item");
-  if (item) applyPreset(item.dataset.preset);
+  if (item) {
+    applyPreset(item.dataset.preset);
+    loadPresetOptions(item.dataset.preset); // 拉动态候选(如 Zscaler 版本线)
+  }
 });
 $("#presetList").addEventListener("keydown", (e) => {
   if (e.key !== "Enter" && e.key !== " ") return;
@@ -2830,6 +2895,13 @@ $("#presetList").addEventListener("keydown", (e) => {
   if (!item) return;
   e.preventDefault();
   applyPreset(item.dataset.preset);
+  loadPresetOptions(item.dataset.preset);
+});
+// 预设可选项改变 → 记入预设选项(保存时随应用一起提交)
+$("#presetOptions").addEventListener("change", (e) => {
+  const sel = e.target.closest("select[data-opt]");
+  if (!sel) return;
+  presetOptions[sel.dataset.opt] = sel.value;
 });
 $("#presetClearBtn").addEventListener("click", clearPreset);
 $("#cancelBtn").addEventListener("click", () => dlg.close());
@@ -2972,6 +3044,7 @@ form.addEventListener("submit", async (e) => {
   else if (ch === "chocolatey" || ch === "winget") payload.packageId = source;
   else if (ch === "official") {
     payload.officialPreset = selectedPreset;
+    payload.presetOptions = selectedPreset ? { ...presetOptions } : undefined;
     payload.officialUrl = $("#officialUrlInput").value.trim();
     payload.jsonPath = $("#jsonPathInput").value.trim();
   }

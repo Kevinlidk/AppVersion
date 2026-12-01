@@ -559,7 +559,10 @@ function normalizeApp(input, base = {}) {
   let officialUrl = String(input.officialUrl ?? out.officialUrl ?? "").trim();
   let jsonPath = String(input.jsonPath ?? out.jsonPath ?? "").trim();
 
-  if (channelOut !== "official") out.officialPreset = "";
+  if (channelOut !== "official") {
+    out.officialPreset = "";
+    out.presetOptions = undefined;
+  }
   if (channel === "github") {
     // 允许直接粘贴仓库主页或 .git 链接
     repo = repo
@@ -601,8 +604,11 @@ function normalizeApp(input, base = {}) {
         officialUrl = "";
         jsonPath = "";
       }
+      // 带可选项的预设(Zscaler 的 OS / 版本线):校验后保存,缺省补默认值
+      out.presetOptions = normalizePresetOptions(preset, input.presetOptions ?? out.presetOptions);
     } else {
       out.officialPreset = "";
+      out.presetOptions = undefined;
       officialUrl = validateOfficialUrl(officialUrl);
       jsonPath = validateJsonPath(jsonPath);
     }
@@ -1405,6 +1411,25 @@ const TENABLE_HEADERS = {
   "user-agent": "Mozilla/5.0 (compatible; AppVersion/1.0; +https://appversion.kevinlidk.cn)",
 };
 
+/* Zscaler Client Connector:帮助中心的年度 Release Summary 文章由
+   /zapi/fetch-data 提供同源 JSON(与页面同一接口,无需登录)。
+   文章按年份分篇(url_alias 结尾是年份),因此年份由当前日期推导;
+   新一年的文章尚未发布时回退到上一年。
+   OS 与版本线通过查询参数筛选:
+     applicable_category=<OS 名称>        Windows / macOS / iOS / Android / ChromeOS / Linux
+     applicable_parent_version=<版本线>   如 4.8
+   不存在的年份返回 { title: "Page Not Found", body: { message } }。 */
+const ZSCALER_FETCH_BASE = "https://help.zscaler.com/zapi/fetch-data";
+const ZSCALER_ARTICLE_PREFIX = "/zscaler-client-connector/client-connector-app-release-summary-";
+const ZSCALER_PAGE_BASE = "https://help.zscaler.com/zscaler-client-connector/client-connector-app-release-summary-";
+const ZSCALER_MAX_BYTES = 8 * 1024 * 1024;
+const ZSCALER_HEADERS = {
+  accept: "application/json",
+  "user-agent": "Mozilla/5.0 (compatible; AppVersion/1.0; +https://appversion.kevinlidk.cn)",
+};
+const ZSCALER_OS = ["Windows", "macOS", "iOS", "Android", "ChromeOS", "Linux"];
+const ZSCALER_VERSION_LINE_RE = /^\d+(?:\.\d+){0,2}$/;
+
 /* ── 「官方自查」内置预设 ──────────────────────────────────────
    每个预设描述一个应用官方版本源的抓取方式,前端在选中
    「官方自查」时列出、一键填入,用户不必手写 API 地址与字段路径。
@@ -1465,6 +1490,34 @@ const OFFICIAL_PRESETS = [
       en: "Reads the official downloads JSON and takes the latest agent build",
     },
   },
+  {
+    id: "zscaler-client-connector",
+    name: "Zscaler Client Connector",
+    appUrl: "https://help.zscaler.com/zscaler-client-connector",
+    iconUrl: "https://api.iconify.design/simple-icons/zscaler.svg",
+    mode: "zscaler-notes",
+    releaseUrl: "https://help.zscaler.com/zscaler-client-connector",
+    note: {
+      zh: "解析官方年度 Release Summary,年份随当前日期自动更新;可选 OS 与版本线",
+      en: "Parses the yearly release summary; the year follows the current date, with optional OS and version line",
+    },
+    // 可选项:保存进应用的 presetOptions,抓取时作为筛选条件
+    options: [
+      {
+        key: "os",
+        label: { zh: "操作系统", en: "OS" },
+        choices: ZSCALER_OS.map((v) => ({ value: v, label: v })),
+        default: "Windows",
+      },
+      {
+        key: "versionLine",
+        label: { zh: "应用版本线", en: "App version" },
+        // 静态兜底候选;前端会再用 /api/official-presets/zscaler-client-connector/options 拉最新列表
+        choices: ["5.0", "4.9", "4.8", "4.7", "4.6", "4.1"].map((v) => ({ value: v, label: v })),
+        default: "4.8",
+      },
+    ],
+  },
 ];
 
 /** 供前端使用的预设列表(去掉内部实现细节) */
@@ -1479,7 +1532,32 @@ function publicOfficialPresets() {
     jsonPath: p.jsonPath || "",
     releaseUrl: p.releaseUrl || p.officialUrl || "",
     note: p.note || { zh: "", en: "" },
+    // 可选项定义(如 Zscaler 的 OS / 版本线),前端据此渲染下拉
+    options: (p.options || []).map((o) => ({
+      key: o.key,
+      label: o.label || { zh: o.key, en: o.key },
+      choices: o.choices || [],
+      default: o.default ?? (o.choices && o.choices[0] ? o.choices[0].value : ""),
+    })),
   }));
+}
+
+/**
+ * 校验并规范化预设选项:只保留预设声明过的键,
+ * 值必须落在 choices 内,缺省时补默认值。
+ */
+function normalizePresetOptions(preset, input) {
+  if (!preset || !Array.isArray(preset.options) || !preset.options.length) return undefined;
+  const src = input && typeof input === "object" ? input : {};
+  const out = {};
+  for (const opt of preset.options) {
+    const allowed = (opt.choices || []).map((c) => c.value);
+    const fallback = opt.default ?? (allowed[0] || "");
+    const raw = src[opt.key];
+    const value = typeof raw === "string" && allowed.includes(raw) ? raw : fallback;
+    if (value) out[opt.key] = value;
+  }
+  return Object.keys(out).length ? out : undefined;
 }
 
 function findOfficialPreset(id) {
@@ -1487,9 +1565,10 @@ function findOfficialPreset(id) {
 }
 
 /** 按预设的 mode 分发到对应抓取器(json 型由调用方走 fetchOfficialLatest) */
-function fetchPresetLatest(preset) {
+function fetchPresetLatest(preset, options = {}) {
   if (preset.mode === "cisco-notes") return fetchCiscoLatest();
   if (preset.mode === "tenable-json") return fetchTenableAgentsLatest();
+  if (preset.mode === "zscaler-notes") return fetchZscalerLatest(options);
   throw new ApiError(`内置预设 ${preset.id} 的抓取方式未知`);
 }
 const CISCO_HEADERS = {
@@ -1583,6 +1662,159 @@ async function fetchTenableAgentsLatest() {
     version: list[list.length - 1],
     releaseUrl: TENABLE_DOWNLOADS_URL, // 指向官方下载页(所有平台安装包)
     publishedAt: null,
+  };
+}
+
+/** 拼 Zscaler 帮助中心的同源数据接口;参数全部经白名单/正则校验后才拼接 */
+function zscalerApiUrl(year, os, versionLine) {
+  const safeOs = ZSCALER_OS.includes(os) ? os : "Windows";
+  const safeLine = ZSCALER_VERSION_LINE_RE.test(String(versionLine || "")) ? String(versionLine) : "all";
+  const params = new URLSearchParams({
+    url_alias: `${ZSCALER_ARTICLE_PREFIX}${year}`,
+    view_type: "full",
+    cloud: "false",
+    domain: "zscaler",
+    language: "en",
+    _format: "json",
+    applicable_category: safeOs,
+    applicable_parent_version: safeLine,
+  });
+  return `${ZSCALER_FETCH_BASE}?${params.toString()}`;
+}
+
+/** 请求一篇文章的数据;返回 { ok:true, notes } 或 { ok:false, notFound:true } */
+async function fetchZscalerArticle(year, os, versionLine) {
+  let res;
+  try {
+    res = await fetchWithRetry(zscalerApiUrl(year, os, versionLine), { headers: ZSCALER_HEADERS });
+  } catch (e) {
+    throw new ApiError(`Zscaler 帮助中心请求失败:${(e && e.message) || e}`, 502);
+  }
+  if (!res.ok) throw new ApiError(`Zscaler 帮助中心请求失败(HTTP ${res.status})`, 502);
+
+  const declared = Number(res.headers.get("content-length") || 0);
+  if (declared > ZSCALER_MAX_BYTES) throw new ApiError("Zscaler 响应过大,超出解析上限", 502);
+  const raw = await res.text();
+  if (raw.length > ZSCALER_MAX_BYTES) throw new ApiError("Zscaler 响应过大,超出解析上限", 502);
+
+  let data;
+  try { data = JSON.parse(raw); } catch { throw new ApiError("Zscaler 返回内容不是合法 JSON,接口可能已变化", 502); }
+
+  const body = (data && data.data && data.data.body) || {};
+  const notes = body.release_notes;
+  // 年份文章不存在:body 里是 { title: "Page Not Found", message: ... }
+  if (!notes || typeof notes !== "object" || !notes.entries) {
+    return { ok: false, notFound: true };
+  }
+  return { ok: true, notes };
+}
+
+/**
+ * Zscaler Client Connector:按「当前年份 + 所选 OS / 版本线」取最新版本。
+ * 年份自动跟随当前日期;若该年度文章尚未发布(如年初),自动回退上一年。
+ */
+async function fetchZscalerLatest(options = {}) {
+  const os = ZSCALER_OS.includes(options.os) ? options.os : "Windows";
+  const versionLine = ZSCALER_VERSION_LINE_RE.test(String(options.versionLine || ""))
+    ? String(options.versionLine)
+    : "all";
+
+  const nowYear = new Date().getUTCFullYear();
+  let notes = null;
+  let usedYear = null;
+  let lastNotFoundYear = null;
+  for (let i = 0; i <= 2; i++) {
+    const year = nowYear - i;
+    const r = await fetchZscalerArticle(year, os, versionLine);
+    if (r.ok) {
+      notes = r.notes;
+      usedYear = year;
+      break;
+    }
+    lastNotFoundYear = year;
+  }
+  if (!notes) {
+    throw new ApiError(
+      `Zscaler 年度 Release Summary 文章不存在(已尝试 ${nowYear} ~ ${lastNotFoundYear ?? nowYear} 年),可能尚未发布`,
+      502
+    );
+  }
+
+  // 提取版本:available[].version,并按所选版本线过滤(接口已过滤,这里再兜一层)
+  // 日期键可能带序号后缀(实测真实数据形如 "2026-01-30-1"),只取前 10 位的 YYYY-MM-DD
+  const toIso = (v) => {
+    const m = String(v || "").match(/^(\d{4}-\d{2}-\d{2})/);
+    if (!m) return null;
+    const d = new Date(`${m[1]}T00:00:00Z`);
+    return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  };
+  const found = new Map(); // version -> ISO 发布日期
+  for (const [date, day] of Object.entries(notes.entries || {})) {
+    const avail = (day && day.release && day.release.available) || [];
+    for (const item of avail) {
+      const v = item && typeof item.version === "string" ? item.version.trim() : "";
+      if (!/^\d+(?:\.\d+)+$/.test(v)) continue;
+      if (versionLine !== "all" && !v.startsWith(versionLine + ".")) continue;
+      if (!found.has(v)) found.set(v, toIso(date));
+    }
+  }
+  // 兜底:从 rn_version 数组取值(结构为 [{ "4.8.0.353": "4.8.0.353", date }])
+  if (!found.size) {
+    for (const [date, day] of Object.entries(notes.entries || {})) {
+      const rows = Array.isArray(day && day.rn_version) ? day.rn_version : [];
+      for (const row of rows) {
+        const v = row && typeof row === "object"
+          ? String(row.version || Object.keys(row).find((k) => k !== "date") || "").trim()
+          : "";
+        if (!/^\d+(?:\.\d+)+$/.test(v)) continue;
+        if (versionLine !== "all" && !v.startsWith(versionLine + ".")) continue;
+        if (!found.has(v)) found.set(v, toIso(date));
+      }
+    }
+  }
+  if (!found.size) {
+    throw new ApiError(
+      `未能从 Zscaler ${usedYear} 年 Release Summary 中解析出 ${os} / 版本线 ${versionLine} 的版本号,该组合可能暂无发布记录`,
+      502
+    );
+  }
+
+  const versions = [...found.keys()].sort(compareVersions);
+  const latest = versions[versions.length - 1];
+  return {
+    version: latest,
+    releaseUrl: `${ZSCALER_PAGE_BASE}${usedYear}`, // 指向该年度的官方 Release Summary
+    publishedAt: found.get(latest) || null,
+  };
+}
+
+/** Zscaler 可选项:OS 固定六项,版本线从接口的 subordinateCategories 动态读取 */
+async function fetchZscalerOptions() {
+  const nowYear = new Date().getUTCFullYear();
+  const versionLines = new Set();
+  let sourceYear = null;
+  for (let i = 0; i <= 2; i++) {
+    const year = nowYear - i;
+    const r = await fetchZscalerArticle(year, "Windows", "all");
+    if (!r.ok) continue;
+    sourceYear = year;
+    for (const key of Object.keys(r.notes.subordinateCategories || {})) {
+      if (ZSCALER_VERSION_LINE_RE.test(key) && key !== "all") versionLines.add(key);
+    }
+    break;
+  }
+  const list = [...versionLines].sort(compareVersions).reverse(); // 新的在前
+  return {
+    year: sourceYear,
+    options: [
+      { key: "os", label: { zh: "操作系统", en: "OS" }, choices: ZSCALER_OS, default: "Windows" },
+      {
+        key: "versionLine",
+        label: { zh: "应用版本线", en: "App version" },
+        choices: list.length ? list : ["4.8"],
+        default: list.includes("4.8") ? "4.8" : (list[0] || "4.8"),
+      },
+    ],
   };
 }
 
@@ -1715,9 +1947,9 @@ async function fetchLatest(app, env, opts = {}) {
   if (app.channel === "chocolatey" && app.packageId) return fetchChocolateyLatest(app.packageId);
   if (app.channel === "winget" && app.packageId) return fetchWingetLatest(app.packageId, env, opts);
   if (app.channel === "official") {
-    // 预设型官方源(如 Cisco / Tenable)走各自的专用抓取器
+    // 预设型官方源(如 Cisco / Tenable / Zscaler)走各自的专用抓取器
     const preset = app.officialPreset ? findOfficialPreset(app.officialPreset) : null;
-    if (preset && preset.mode !== "json") return fetchPresetLatest(preset);
+    if (preset && preset.mode !== "json") return fetchPresetLatest(preset, app.presetOptions || {});
     return fetchOfficialLatest(app);
   }
   if (app.channel === "cisco") return fetchCiscoLatest();
@@ -2149,6 +2381,28 @@ async function handleApi(request, env, pathname) {
     return json({ presets: publicOfficialPresets() });
   }
 
+  // 预设的动态选项候选(Zscaler 的版本线会随年份变化):失败时返回静态兜底,不阻断前端渲染
+  if (/^\/api\/official-presets\/[A-Za-z0-9-]+\/options$/.test(pathname) && method === "GET") {
+    const presetId = pathname.split("/")[3];
+    const preset = findOfficialPreset(presetId);
+    if (!preset) throw new ApiError("未知的内置预设", 404);
+    if (preset.mode !== "zscaler-notes") {
+      return json({ options: publicOfficialPresets().find((p) => p.id === presetId).options });
+    }
+    try {
+      const live = await fetchZscalerOptions();
+      return json(live);
+    } catch (e) {
+      // 动态拉取失败 → 用预设里的静态候选兜底
+      return json({
+        year: null,
+        fallback: true,
+        note: (e && e.message) || "动态候选获取失败,已使用内置候选",
+        options: publicOfficialPresets().find((p) => p.id === presetId).options,
+      });
+    }
+  }
+
   if (pathname === "/api/settings" && method === "GET") {
     return json(await readSettings(env));
   }
@@ -2281,7 +2535,8 @@ async function handleApi(request, env, pathname) {
         (updated.packageId || "") !== (prev.packageId || "") ||
         (updated.officialUrl || "") !== (prev.officialUrl || "") ||
         (updated.jsonPath || "") !== (prev.jsonPath || "") ||
-        (updated.officialPreset || "") !== (prev.officialPreset || "");
+        (updated.officialPreset || "") !== (prev.officialPreset || "") ||
+        JSON.stringify(updated.presetOptions || null) !== JSON.stringify(prev.presetOptions || null);
       if (sourceChanged || updated.channel === "manual") {
         delete updated.latestVersion;
         delete updated.releaseUrl;
@@ -2513,7 +2768,7 @@ async function handleApi(request, env, pathname) {
         try {
           const latest = preset.mode === "json"
             ? await fetchOfficialLatest({ officialUrl: preset.officialUrl, jsonPath: preset.jsonPath })
-            : await fetchPresetLatest(preset);
+            : await fetchPresetLatest(preset, draft.presetOptions || {});
           out.detectedVersion = latest.version;
           out.downloadUrl = latest.releaseUrl || out.downloadUrl;
         } catch { /* 探测失败不阻断,用户仍可保存 */ }
