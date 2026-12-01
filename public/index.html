@@ -2756,7 +2756,14 @@ function syncChannelUi() {
   const needsSource = ch === "github" || ch === "chocolatey" || ch === "winget";
   $("#sourceLabel").classList.toggle("hidden", !needsSource);
   $("#officialFields").classList.toggle("hidden", !official);
-  if (official) renderPresets();
+  if (official) {
+    // 按当前预设的抓取方式恢复输入框锁定(专用抓取型无 API 地址可填)
+    const preset = selectedPreset ? officialPresets.find((x) => x.id === selectedPreset) : null;
+    const manual = Boolean(preset) && preset.mode !== "json";
+    $("#officialUrlInput").readOnly = manual;
+    $("#jsonPathInput").readOnly = manual;
+    renderPresets();
+  }
   if (needsSource) {
     $("#sourceLabelText").textContent = m.label();
     $("#sourceInput").placeholder = m.placeholder();
@@ -2778,6 +2785,8 @@ function openDialog(app) {
   form.source.value = app ? (app.repo || app.packageId || "") : "";
   $("#officialUrlInput").value = app ? (app.officialUrl || "") : "";
   $("#jsonPathInput").value = app ? (app.jsonPath || "") : "";
+  // 回填已选内置预设:否则编辑预设型应用时卡片不高亮、专用型输入框也不会锁定
+  selectedPreset = app && app.officialPreset ? app.officialPreset : "";
   $("#iconUrlInput").value = app ? (app.iconUrl || "") : "";
   $("#appUrlInput").value = app ? (app.appUrl || "") : "";
   $("#downloadUrlInput").value = app ? (app.downloadUrl || "") : "";

@@ -1394,6 +1394,17 @@ const CISCO_RELEASE_NOTES_URL =
   "https://www.cisco.com/c/en/us/td/docs/security/vpn_client/anyconnect/Cisco-Secure-Client-5/release/notes/release-notes-cisco-secure-client-5-1.html";
 const CISCO_MAX_BYTES = 8 * 1024 * 1024;
 
+/* Tenable 下载页的公开 JSON(与网页同源,无需登录):
+   releases.latest 下的分组键形如 "Nessus Agents - 11.2.4",版本写在键名里;
+   分组内文件还带 version 字段,两者互为校验。 */
+const TENABLE_AGENTS_API = "https://www.tenable.com/downloads/api/v2/pages/nessus-agents";
+const TENABLE_DOWNLOADS_URL = "https://www.tenable.com/downloads/nessus-agents";
+const TENABLE_MAX_BYTES = 4 * 1024 * 1024;
+const TENABLE_HEADERS = {
+  accept: "application/json",
+  "user-agent": "Mozilla/5.0 (compatible; AppVersion/1.0; +https://appversion.kevinlidk.cn)",
+};
+
 /* ── 「官方自查」内置预设 ──────────────────────────────────────
    每个预设描述一个应用官方版本源的抓取方式,前端在选中
    「官方自查」时列出、一键填入,用户不必手写 API 地址与字段路径。
@@ -1402,7 +1413,7 @@ const CISCO_MAX_BYTES = 8 * 1024 * 1024;
    字段:
      id        唯一标识,存进应用的 officialPreset
      name/appUrl/iconUrl  展示与自动填充用
-     mode      "json" → 走通用 JSON 字段路径;  "cisco-notes" → 专用抓取
+     mode      "json" → 走通用 JSON 字段路径;  "cisco-notes" / "tenable-json" → 专用抓取
      officialUrl/jsonPath  mode=json 时的 API 地址与取值路径
      releaseUrl 来源链接(留空则用 officialUrl)
      note      预设说明,前端展示 */
@@ -1442,6 +1453,18 @@ const OFFICIAL_PRESETS = [
       en: "Parses the official release notes and takes the highest client build",
     },
   },
+  {
+    id: "tenable-nessus-agent",
+    name: "Tenable Nessus Agent",
+    appUrl: TENABLE_DOWNLOADS_URL,
+    iconUrl: "https://api.iconify.design/simple-icons/tenable.svg",
+    mode: "tenable-json",
+    releaseUrl: TENABLE_DOWNLOADS_URL,
+    note: {
+      zh: "解析官方下载页 JSON,取最新 Agent 版本(排除插件归档)",
+      en: "Reads the official downloads JSON and takes the latest agent build",
+    },
+  },
 ];
 
 /** 供前端使用的预设列表(去掉内部实现细节) */
@@ -1461,6 +1484,13 @@ function publicOfficialPresets() {
 
 function findOfficialPreset(id) {
   return OFFICIAL_PRESETS.find((p) => p.id === id) || null;
+}
+
+/** 按预设的 mode 分发到对应抓取器(json 型由调用方走 fetchOfficialLatest) */
+function fetchPresetLatest(preset) {
+  if (preset.mode === "cisco-notes") return fetchCiscoLatest();
+  if (preset.mode === "tenable-json") return fetchTenableAgentsLatest();
+  throw new ApiError(`内置预设 ${preset.id} 的抓取方式未知`);
 }
 const CISCO_HEADERS = {
   // 官方文档站对非浏览器 UA 较敏感,带上常见 Accept 头更稳
@@ -1497,6 +1527,61 @@ async function fetchCiscoLatest() {
     version: versions[versions.length - 1],
     // 来源链接固定指向 Release Notes(所有版本详情)
     releaseUrl: CISCO_RELEASE_NOTES_URL,
+    publishedAt: null,
+  };
+}
+
+/**
+ * Tenable Nessus Agent:读取下载页公开 JSON,取最新 agent 版本。
+ * 版本号在两个地方出现且互为校验:
+ *   1. releases.latest 的分组键名 —— "Nessus Agents - 11.2.4"
+ *   2. 该分组的文件项的 version 字段
+ * 排除 "Plugins Archive"(插件包,version 为 null)等干扰分组。
+ */
+async function fetchTenableAgentsLatest() {
+  let res;
+  try {
+    res = await fetchWithRetry(TENABLE_AGENTS_API, { headers: TENABLE_HEADERS });
+  } catch (e) {
+    throw new ApiError(`Tenable 下载数据请求失败:${(e && e.message) || e}`, 502);
+  }
+  if (!res.ok) throw new ApiError(`Tenable 下载数据请求失败(HTTP ${res.status})`, 502);
+
+  const declared = Number(res.headers.get("content-length") || 0);
+  if (declared > TENABLE_MAX_BYTES) throw new ApiError("Tenable 下载数据响应过大,超出解析上限", 502);
+  const raw = await res.text();
+  if (raw.length > TENABLE_MAX_BYTES) throw new ApiError("Tenable 下载数据响应过大,超出解析上限", 502);
+
+  let data;
+  try { data = JSON.parse(raw); } catch { throw new ApiError("Tenable 下载数据不是合法 JSON,接口可能已变化", 502); }
+
+  const latest = (data && data.releases && data.releases.latest) || null;
+  if (!latest || typeof latest !== "object") {
+    throw new ApiError("Tenable 下载数据结构异常:缺少 releases.latest", 502);
+  }
+
+  const versions = new Set();
+  for (const [groupName, items] of Object.entries(latest)) {
+    // 分组键名里带版本(如 "Nessus Agents - 11.2.4")
+    const m = String(groupName).match(/Nessus\s+Agents?\s*-\s*(\d+(?:\.\d+)+)/i);
+    if (m) versions.add(m[1]);
+    // 文件项的 version 字段(勾子:确认是 Agent 的包,排除 Plugins Archive)
+    if (/Nessus\s+Agents?/i.test(String(groupName)) && Array.isArray(items)) {
+      for (const it of items) {
+        const v = it && typeof it.version === "string" ? it.version.trim() : "";
+        if (/^\d+(?:\.\d+)+$/.test(v)) versions.add(v);
+      }
+    }
+  }
+
+  const list = [...versions];
+  if (!list.length) {
+    throw new ApiError("未能从 Tenable 下载数据中解析出 Nessus Agent 版本号,接口结构可能已变化", 502);
+  }
+  list.sort(compareVersions);
+  return {
+    version: list[list.length - 1],
+    releaseUrl: TENABLE_DOWNLOADS_URL, // 指向官方下载页(所有平台安装包)
     publishedAt: null,
   };
 }
@@ -1630,9 +1715,9 @@ async function fetchLatest(app, env, opts = {}) {
   if (app.channel === "chocolatey" && app.packageId) return fetchChocolateyLatest(app.packageId);
   if (app.channel === "winget" && app.packageId) return fetchWingetLatest(app.packageId, env, opts);
   if (app.channel === "official") {
-    // 预设型官方源(如 Cisco)走各自的专用抓取器
+    // 预设型官方源(如 Cisco / Tenable)走各自的专用抓取器
     const preset = app.officialPreset ? findOfficialPreset(app.officialPreset) : null;
-    if (preset && preset.mode === "cisco-notes") return fetchCiscoLatest();
+    if (preset && preset.mode !== "json") return fetchPresetLatest(preset);
     return fetchOfficialLatest(app);
   }
   if (app.channel === "cisco") return fetchCiscoLatest();
@@ -2426,9 +2511,9 @@ async function handleApi(request, env, pathname) {
         out.iconUrl = preset.iconUrl || "";
         out.name = preset.name;
         try {
-          const latest = preset.mode === "cisco-notes"
-            ? await fetchCiscoLatest()
-            : await fetchOfficialLatest({ officialUrl: preset.officialUrl, jsonPath: preset.jsonPath });
+          const latest = preset.mode === "json"
+            ? await fetchOfficialLatest({ officialUrl: preset.officialUrl, jsonPath: preset.jsonPath })
+            : await fetchPresetLatest(preset);
           out.detectedVersion = latest.version;
           out.downloadUrl = latest.releaseUrl || out.downloadUrl;
         } catch { /* 探测失败不阻断,用户仍可保存 */ }

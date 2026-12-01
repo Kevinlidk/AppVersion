@@ -24,6 +24,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 let ghMode = "ok"; // ok | notfound | ratelimited
 let chocoMode = "ok"; // ok | notfound | blocked | odataonly
 let ciscoMode = "ok"; // ok | blocked | garbage
+let tenableMode = "ok"; // ok | badjson | norel | empty
 let wingetMode = "ok"; // ok | notfound
 const hookCalls = [];
 let wecomMode = "ok"; // ok | bizerror(HTTP 200 但业务 errcode 非 0)
@@ -177,6 +178,32 @@ globalThis.fetch = async (input, init) => {
       "ManifestType: installer",
     ].join("\n");
     return new Response(yaml, { status: 200, headers: { "content-type": "text/plain" } });
+  }
+  // Tenable 下载页 JSON:分组键名带版本 + 文件项 version 字段 + Plugins Archive 干扰项
+  if (u === "https://www.tenable.com/downloads/api/v2/pages/nessus-agents") {
+    if (tenableMode === "badjson") return new Response("<html>oops</html>", { status: 200 });
+    if (tenableMode === "norel") return new Response(JSON.stringify({ releases: {} }), { status: 200 });
+    if (tenableMode === "empty") return new Response(JSON.stringify({ releases: { latest: { "Plugins Archive": [] } } }), { status: 200 });
+    return new Response(JSON.stringify({
+      signing_keys: [],
+      releases: {
+        latest: {
+          "Plugins Archive": [
+            { file: "Agent_plugins_expires_2026-12-04.tgz", version: null, os: null },
+          ],
+          "Nessus Agents - 11.2.4": [
+            { file: "NessusAgent-11.2.4.dmg", version: "11.2.4", os: null },
+            { file: "NessusAgent-11.2.4-x64.msi", version: "11.2.4", os: "windows" },
+          ],
+          "Nessus Agents - 11.3.0": [
+            { file: "NessusAgent-11.3.0-x64.msi", version: "11.3.0", os: "windows" },
+          ],
+          "Nessus Agents - 9.9.9": [
+            { file: "NessusAgent-9.9.9-x64.msi", version: "9.9.9", os: "windows" },
+          ],
+        },
+      },
+    }), { status: 200, headers: { "content-type": "application/json" } });
   }
   // Cisco Release Notes:模拟含多个版本 + 一个模块版本(不应被选中)
   if (u.includes("release-notes-cisco-secure-client-5-1.html")) {
@@ -577,6 +604,48 @@ await test("POST 新增 winget 应用并查询:多段版本号正确排序取最
   if (!/vlc-win64\.exe$/.test(app.releaseUrl) && !/winget-pkgs\/tree\/master\/manifests\/v\/VideoLAN\/VLC$/.test(app.releaseUrl)) {
     throw new Error("releaseUrl 不符合预期: " + app.releaseUrl);
   }
+});
+
+await test("官方自查内置预设:列表包含 Tenable Nessus Agent 且为专用抓取型", async () => {
+  const d = await bodyOf(await call("/api/official-presets"));
+  const p = (d.presets || []).find((x) => x.id === "tenable-nessus-agent");
+  if (!p) throw new Error("预设列表缺少 tenable-nessus-agent");
+  assertEq(p.name, "Tenable Nessus Agent", "名称");
+  assertEq(p.mode, "tenable-json", "抓取方式");
+  assertEq(p.officialUrl, "", "专用型不暴露 API 地址");
+  if (!p.releaseUrl.includes("tenable.com/downloads/nessus-agents")) throw new Error("来源链接不符: " + p.releaseUrl);
+});
+
+await test("官方自查:Tenable Nessus Agent 取最高版本,排除插件归档", async () => {
+  tenableMode = "ok";
+  const created = await bodyOf(await call("/api/apps", post({
+    name: "Tenable Nessus Agent", channel: "official", officialPreset: "tenable-nessus-agent",
+    version: "11.2.4",
+  })));
+  assertEq(created.channel, "official", "渠道");
+  assertEq(created.officialPreset, "tenable-nessus-agent", "预设 id");
+  const res = await call("/api/apps/" + created.id + "/refresh", { method: "POST" });
+  assertEq(res.status, 200, "状态码");
+  const app = await bodyOf(res);
+  assertEq(app.latestVersion, "11.3.0", "取最高版本(11.3.0 > 11.2.4,忽略 9.9.9 与插件归档)");
+  if (!app.releaseUrl.includes("/downloads/nessus-agents")) throw new Error("来源应指向官方下载页");
+  if (!app.lastCheckedAt) throw new Error("缺少 lastCheckedAt");
+  await call("/api/apps/" + created.id, { method: "DELETE" });
+});
+
+await test("官方自查:Tenable 接口异常时给出明确错误", async () => {
+  const created = await bodyOf(await call("/api/apps", post({
+    name: "Tenable 异常", channel: "official", officialPreset: "tenable-nessus-agent",
+  })));
+  for (const [mode, expect] of [["badjson", "不是合法 JSON"], ["norel", "缺少 releases.latest"], ["empty", "未能从 Tenable 下载数据中解析出"]]) {
+    tenableMode = mode;
+    const res = await call("/api/apps/" + created.id + "/refresh", { method: "POST" });
+    assertEq(res.status, 502, mode + " 状态码");
+    const msg = (await bodyOf(res)).error || "";
+    if (!msg.includes(expect)) throw new Error(`${mode} 错误信息不符:${msg}`);
+  }
+  tenableMode = "ok";
+  await call("/api/apps/" + created.id, { method: "DELETE" });
 });
 
 await test("官方自查:Chrome 风格响应按 releases.0.version 取值", async () => {
