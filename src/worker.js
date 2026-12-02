@@ -1430,6 +1430,22 @@ const ZSCALER_HEADERS = {
 const ZSCALER_OS = ["Windows", "macOS", "iOS", "Android", "ChromeOS", "Linux"];
 const ZSCALER_VERSION_LINE_RE = /^\d+(?:\.\d+){0,2}$/;
 
+/* Veeam:官方「最新版本」下载页是服务端渲染的 HTML,版本号写在表格里。
+   页面同时包含 Current / Previous 两个 tab 的完整内容,必须只在
+   id="tab-current-versions" 与 id="tab-previous-versions" 之间查找,
+   否则会把历史版本当成最新。表格结构:
+     <tr name="product-name"><strong>Veeam Backup & Replication 13.2</strong></tr>
+     <tr name="product-version">… <span>Version : 13.2.0.193</span> …</tr>
+   需排除 "Veeam Backup & Replication Console"(控制台组件,版本号不同)。 */
+const VEEAM_URL = "https://www.veeam.com/products/downloads/latest-version.html?tab=current";
+const VEEAM_MAX_BYTES = 8 * 1024 * 1024;
+const VEEAM_HEADERS = {
+  accept: "text/html,application/xhtml+xml",
+  "accept-language": "en-US,en;q=0.9",
+  "user-agent": "Mozilla/5.0 (compatible; AppVersion/1.0; +https://appversion.kevinlidk.cn)",
+};
+const VEEAM_TARGET_RE = /Veeam\s+Backup\s*&(?:amp;)?\s*Replication/i;
+
 /* ── 「官方自查」内置预设 ──────────────────────────────────────
    每个预设描述一个应用官方版本源的抓取方式,前端在选中
    「官方自查」时列出、一键填入,用户不必手写 API 地址与字段路径。
@@ -1518,6 +1534,18 @@ const OFFICIAL_PRESETS = [
       },
     ],
   },
+  {
+    id: "veeam-backup-replication",
+    name: "Veeam Backup & Replication",
+    appUrl: "https://www.veeam.com/products/downloads/latest-version.html?tab=current",
+    iconUrl: "https://api.iconify.design/thesvg-color/veeam.svg",
+    mode: "veeam-html",
+    releaseUrl: VEEAM_URL,
+    note: {
+      zh: "解析官方最新版本下载页,取 Current 版本(排除 Console 等组件)",
+      en: "Parses the official latest-version page and takes the current build",
+    },
+  },
 ];
 
 /** 供前端使用的预设列表(去掉内部实现细节) */
@@ -1569,6 +1597,7 @@ function fetchPresetLatest(preset, options = {}) {
   if (preset.mode === "cisco-notes") return fetchCiscoLatest();
   if (preset.mode === "tenable-json") return fetchTenableAgentsLatest();
   if (preset.mode === "zscaler-notes") return fetchZscalerLatest(options);
+  if (preset.mode === "veeam-html") return fetchVeeamLatest();
   throw new ApiError(`内置预设 ${preset.id} 的抓取方式未知`);
 }
 const CISCO_HEADERS = {
@@ -1815,6 +1844,78 @@ async function fetchZscalerOptions() {
         default: list.includes("4.8") ? "4.8" : (list[0] || "4.8"),
       },
     ],
+  };
+}
+
+/**
+ * Veeam Backup & Replication:解析官方「最新版本」下载页 HTML。
+ * 只在 Current 版本 tab 内查找,排除 Console 等子组件,取版本号最高者。
+ */
+async function fetchVeeamLatest() {
+  let res;
+  try {
+    res = await fetchWithRetry(VEEAM_URL, { headers: VEEAM_HEADERS });
+  } catch (e) {
+    throw new ApiError(`Veeam 下载页请求失败:${(e && e.message) || e}`, 502);
+  }
+  if (res.status === 403) throw new ApiError("Veeam 下载页拒绝访问(HTTP 403),可能对云端 IP 限流,请稍后重试", 403);
+  if (!res.ok) throw new ApiError(`Veeam 下载页请求失败(HTTP ${res.status})`, 502);
+
+  const declared = Number(res.headers.get("content-length") || 0);
+  if (declared > VEEAM_MAX_BYTES) throw new ApiError("Veeam 下载页响应过大,超出解析上限", 502);
+  const html = await res.text();
+  if (html.length > VEEAM_MAX_BYTES) throw new ApiError("Veeam 下载页响应过大,超出解析上限", 502);
+
+  // 只在 Current 版本区块内解析,避免把 Previous 版本当最新
+  const startIdx = html.indexOf('id="tab-current-versions"');
+  const endIdx = html.indexOf('id="tab-previous-versions"');
+  if (startIdx < 0) {
+    throw new ApiError("未能定位 Veeam 页面的「Current versions」区块,页面结构可能已变化", 502);
+  }
+  const seg = endIdx > startIdx ? html.slice(startIdx, endIdx) : html.slice(startIdx);
+
+  // 按 product-name 行切块:块内紧跟 Version : x.y.z.build
+  const rowRe = /<tr[^>]*name="product-name"[^>]*>([\s\S]*?)<\/tr>/gi;
+  const rows = [];
+  let m;
+  while ((m = rowRe.exec(seg))) rows.push({ nameHtml: m[1], start: m.index });
+
+  const versions = [];
+  let publishedText = null;
+  for (let i = 0; i < rows.length; i++) {
+    const nameText = rows[i].nameHtml.replace(/<[^>]+>/g, " ")
+      .replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
+    // 只要 Backup & Replication 本体:排除 Console / Plug-In 等衍生条目
+    if (!VEEAM_TARGET_RE.test(nameText)) continue;
+    if (/Console|Plug-?In/i.test(nameText)) continue;
+
+    const blockEnd = i + 1 < rows.length ? rows[i + 1].start : seg.length;
+    const chunk = seg.slice(rows[i].start, blockEnd);
+    const v = chunk.match(/Version\s*:\s*([0-9][0-9A-Za-z.\-]*)/);
+    if (!v) continue;
+    const ver = v[1];
+    if (!/^\d+(?:\.\d+)+$/.test(ver)) continue;
+    versions.push(ver);
+    if (!publishedText) {
+      const d = chunk.match(/([A-Z][a-z]+ \d{1,2}, \d{4})/);
+      if (d) publishedText = d[1];
+    }
+  }
+
+  if (!versions.length) {
+    throw new ApiError("未能从 Veeam 下载页解析出 Backup & Replication 的版本号,页面结构可能已变化", 502);
+  }
+  versions.sort(compareVersions);
+  const latest = versions[versions.length - 1];
+  let publishedAt = null;
+  if (publishedText) {
+    const d = new Date(publishedText);
+    if (!Number.isNaN(d.getTime())) publishedAt = d.toISOString();
+  }
+  return {
+    version: latest,
+    releaseUrl: VEEAM_URL, // 指向官方「最新版本」下载页
+    publishedAt,
   };
 }
 

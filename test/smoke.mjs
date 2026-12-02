@@ -26,6 +26,7 @@ let chocoMode = "ok"; // ok | notfound | blocked | odataonly
 let ciscoMode = "ok"; // ok | blocked | garbage
 let tenableMode = "ok"; // ok | badjson | norel | empty
 let zscalerMode = "ok"; // ok | notfound-all | badjson | noentries
+let veeamMode = "ok"; // ok | notab | garbage
 let wingetMode = "ok"; // ok | notfound
 const hookCalls = [];
 let wecomMode = "ok"; // ok | bizerror(HTTP 200 但业务 errcode 非 0)
@@ -179,6 +180,27 @@ globalThis.fetch = async (input, init) => {
       "ManifestType: installer",
     ].join("\n");
     return new Response(yaml, { status: 200, headers: { "content-type": "text/plain" } });
+  }
+  // Veeam 最新版本下载页(HTML):Current/Previous 两个 tab 都在同一页
+  if (u.startsWith("https://www.veeam.com/products/downloads/latest-version.html")) {
+    if (veeamMode === "garbage") return new Response("<html><body>no tables</body></html>", { status: 200 });
+    const row = (nameHtml, ver, date) =>
+      '<tr name="product-name" class="tit"><td colspan="3"><strong>' + nameHtml + '</strong></td></tr>' +
+      '<tr name="product-version"><td><span>Version : ' + ver + '</span></td>' +
+      '<td><span>' + date + '</span></td></tr>';
+    const current = [
+      row("Veeam Software Appliance 13.2", "13.2.0.99", "December 1, 2026"),
+      row("Veeam Backup &amp; Replication 13.2", "13.2.0.193", "December 1, 2026"),
+      row("Veeam Backup &amp; Replication Console 13.0.3", "13.0.3.1000", "November 1, 2026"),
+      row("Veeam ONE 13.2", "13.2.0.55", "December 1, 2026"),
+    ].join("");
+    // Previous 区放一个更高的假版本,用来断言解析只取 Current 区
+    const previous = row("Veeam Backup &amp; Replication 99.0", "99.0.0.1", "January 1, 2020");
+    const html = veeamMode === "notab"
+      ? "<html><body>" + current + previous + "</body></html>"
+      : '<html><body><div id="tab-current-versions" class="aem-tab-content active">' + current + '</div>' +
+        '<div id="tab-previous-versions" class="aem-tab-content">' + previous + "</div></body></html>";
+    return new Response(html, { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
   }
   // Zscaler 帮助中心同源 JSON:按 url_alias 年份 + OS/版本线参数返回
   if (u.startsWith("https://help.zscaler.com/zapi/fetch-data?")) {
@@ -792,6 +814,52 @@ await test("官方自查:Zscaler 全部年份缺文/非 JSON 时给出明确错�
   if (!msg.includes("不是合法 JSON")) throw new Error("非 JSON 错误不符:" + msg);
 
   zscalerMode = "ok";
+  await call("/api/apps/" + created.id, { method: "DELETE" });
+});
+
+await test("官方自查:Veeam 取 Current 区版本并排除 Console 组件", async () => {
+  veeamMode = "ok";
+  const d = await bodyOf(await call("/api/official-presets"));
+  const p = (d.presets || []).find((x) => x.id === "veeam-backup-replication");
+  if (!p) throw new Error("预设列表缺少 veeam-backup-replication");
+  assertEq(p.name, "Veeam Backup & Replication", "名称");
+  assertEq(p.mode, "veeam-html", "抓取方式");
+  if (!p.iconUrl.includes("thesvg-color/veeam")) throw new Error("图标不符: " + p.iconUrl);
+
+  const created = await bodyOf(await call("/api/apps", post({
+    name: "Veeam Backup & Replication", channel: "official", officialPreset: "veeam-backup-replication",
+    version: "13.2.0.112",
+  })));
+  assertEq(created.channel, "official", "渠道");
+  const res = await call("/api/apps/" + created.id + "/refresh", { method: "POST" });
+  assertEq(res.status, 200, "状态码");
+  const app = await bodyOf(res);
+  // Current 区里 Backup & Replication 本体是 13.2.0.193;
+  // Console 的 13.0.3 更高但必须排除;Previous 区的 99.0.0.1 更不能取
+  assertEq(app.latestVersion, "13.2.0.193", "取 Current 区本体版本");
+  if (!app.releaseUrl.includes("latest-version.html")) throw new Error("来源应指向下载页");
+  if (!app.publishedAt) throw new Error("应带发布日期");
+  await call("/api/apps/" + created.id, { method: "DELETE" });
+});
+
+await test("官方自查:Veeam 页面结构异常时给出明确错误", async () => {
+  const created = await bodyOf(await call("/api/apps", post({
+    name: "Veeam 异常", channel: "official", officialPreset: "veeam-backup-replication",
+  })));
+  veeamMode = "notab";
+  let res = await call("/api/apps/" + created.id + "/refresh", { method: "POST" });
+  assertEq(res.status, 502, "缺 current 区块状态码");
+  let msg = (await bodyOf(res)).error || "";
+  if (!msg.includes("Current versions")) throw new Error("缺区块错误不符:" + msg);
+
+  veeamMode = "garbage";
+  res = await call("/api/apps/" + created.id + "/refresh", { method: "POST" });
+  assertEq(res.status, 502, "无表格状态码");
+  msg = (await bodyOf(res)).error || "";
+  // 无表格时先命中「定位不到 Current 区块」的检查(两者都是明确的解析失败提示)
+  if (!/Current versions|未能从 Veeam 下载页解析出/.test(msg)) throw new Error("无表格错误不符:" + msg);
+
+  veeamMode = "ok";
   await call("/api/apps/" + created.id, { method: "DELETE" });
 });
 
