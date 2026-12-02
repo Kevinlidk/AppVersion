@@ -2349,8 +2349,12 @@ function caretSvg(collapsed) {
 }
 
 /** 分组分区 HTML */
+// 「未分组」不是真实分组,但同样支持折叠:用固定哨兵键存折叠状态
+// (真实分组 id 均为 UUID,不会与之冲突)
+const UNGROUPED_KEY = "__ungrouped__";
+
 function groupSectionHtml(group, list, shownIds) {
-  const collapsed = group ? isGroupCollapsed(group.id) : false;
+  const collapsed = group ? isGroupCollapsed(group.id) : isGroupCollapsed(UNGROUPED_KEY);
   const visible = list.filter((a) => shownIds.has(a.id));
   // 非编辑模式:该组没有匹配项就整组隐藏;编辑模式保留空组便于往里拖卡片
   if (!visible.length && !editMode) return "";
@@ -2362,7 +2366,8 @@ function groupSectionHtml(group, list, shownIds) {
   const title = group ? esc(group.name) : t("ungrouped");
   const stats = `<span class="grp-count">${shownCount}</span>` +
     (shownUpdates ? `<span class="grp-updates">${t("grp_to_update", { n: shownUpdates })}</span>` : "");
-  // B1: 从未创建过分组时,「未分组」区不显示标题,保持纯卡片观感
+  // B1: 从未创建过分组时,「未分组」区不显示标题,保持纯卡片观感;
+  // 一旦有分组(或编辑模式),未分组头也做成可点击折叠的按钮,与普通分组一致
   const headerInner = group
     ? `<button type="button" class="grp-toggle" data-gid="${group.id}" aria-expanded="${!collapsed}" title="${collapsed ? t("expand") : t("collapse")}">
          <span class="grp-caret">${caretSvg(collapsed)}</span>
@@ -2370,11 +2375,11 @@ function groupSectionHtml(group, list, shownIds) {
          ${stats}
        </button>`
     : (groups.length || editMode)
-      ? `<span class="grp-toggle static">
-           <span class="grp-caret">${caretSvg(false)}</span>
+      ? `<button type="button" class="grp-toggle" data-gid="${UNGROUPED_KEY}" aria-expanded="${!collapsed}" title="${collapsed ? t("expand") : t("collapse")}">
+           <span class="grp-caret">${caretSvg(collapsed)}</span>
            <span class="grp-name">${title}</span>
            ${stats}
-         </span>`
+         </button>`
       : "";
   const showHeader = group || (groups.length || editMode);
   const groupActions = (editMode && group)
