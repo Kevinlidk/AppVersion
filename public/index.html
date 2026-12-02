@@ -2725,9 +2725,11 @@ function renderPresets() {
   box.innerHTML = officialPresets.map((p) => {
     const note = (p.note && (p.note[lang] || p.note.zh)) || "";
     const active = selectedPreset === p.id;
+    // 图标加载失败时退回首字母占位(iconify 图标名可能随上游改名,避免显示破图)
+    const initial = esc(p.name.slice(0, 1).toUpperCase());
     const icon = p.iconUrl
-      ? `<img src="${esc(p.iconUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
-      : `<span class="preset-icon">${esc(p.name.slice(0, 1).toUpperCase())}</span>`;
+      ? `<img src="${esc(p.iconUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer" data-initial="${initial}">`
+      : `<span class="preset-icon">${initial}</span>`;
     return `<div class="preset-item${active ? " active" : ""}" data-preset="${esc(p.id)}" role="button" tabindex="0">` +
       icon +
       `<span class="preset-main"><span class="preset-name">${esc(p.name)}</span>` +
@@ -2737,6 +2739,17 @@ function renderPresets() {
   }).join("");
   $("#presetClearBtn").classList.toggle("hidden", !selectedPreset);
 }
+
+// 预设图标兜底:iconify 图标名可能随上游改名而 404,加载失败时退回首字母占位
+// (用捕获阶段监听 error 事件,img 的错误不冒泡但可在 capture 捕获)
+document.addEventListener("error", (e) => {
+  const img = e.target;
+  if (!img || img.tagName !== "IMG" || !img.dataset.initial) return;
+  const span = document.createElement("span");
+  span.className = "preset-icon";
+  span.textContent = img.dataset.initial;
+  img.replaceWith(span);
+}, true);
 
 /** 选中某个预设:自动填好名称/地址/字段路径(API 类),并锁定输入框 */
 function applyPreset(id) {

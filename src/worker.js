@@ -1470,7 +1470,7 @@ const OFFICIAL_PRESETS = [
     id: "cisco-secure-client",
     name: "Cisco Secure Client",
     appUrl: "https://www.cisco.com/c/en/us/support/security/secure-client/model.html",
-    iconUrl: "https://api.iconify.design/logos/cisco.svg",
+    iconUrl: "https://api.iconify.design/thesvg-color/cisco-anyconnect.svg",
     mode: "cisco-notes",
     releaseUrl: CISCO_RELEASE_NOTES_URL,
     note: {
@@ -1482,7 +1482,7 @@ const OFFICIAL_PRESETS = [
     id: "tenable-nessus-agent",
     name: "Tenable Nessus Agent",
     appUrl: TENABLE_DOWNLOADS_URL,
-    iconUrl: "https://api.iconify.design/simple-icons/tenable.svg",
+    iconUrl: "https://api.iconify.design/file-icons/nessus.svg",
     mode: "tenable-json",
     releaseUrl: TENABLE_DOWNLOADS_URL,
     note: {
@@ -1494,7 +1494,7 @@ const OFFICIAL_PRESETS = [
     id: "zscaler-client-connector",
     name: "Zscaler Client Connector",
     appUrl: "https://help.zscaler.com/zscaler-client-connector",
-    iconUrl: "https://api.iconify.design/simple-icons/zscaler.svg",
+    iconUrl: "https://api.iconify.design/selfhst/zscaler.svg",
     mode: "zscaler-notes",
     releaseUrl: "https://help.zscaler.com/zscaler-client-connector",
     note: {
