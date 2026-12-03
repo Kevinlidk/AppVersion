@@ -2917,8 +2917,19 @@ form.channel.addEventListener("change", () => {
   // 切换渠道时清掉预设选择,避免把预设残留在别的渠道上
   if (form.channel.value !== "official" && selectedPreset) {
     selectedPreset = "";
+    presetOptions = {};
     $("#officialUrlInput").readOnly = false;
     $("#jsonPathInput").readOnly = false;
+    $("#officialUrlInput").value = "";
+    $("#jsonPathInput").value = "";
+  }
+  // 切换版本来源:上一个来源带出的官网/下载地址同样作废(新增模式),
+  // 否则会出现「换成 GitHub 渠道,官网还停在 Cisco 支持页」
+  if (!editingId) {
+    detectSeq++;                 // 作废未返回的探测,防止旧结果写回
+    $("#appUrlInput").value = "";
+    $("#downloadUrlInput").value = "";
+    pendingDownloads = [];
   }
   syncChannelUi();
 });
