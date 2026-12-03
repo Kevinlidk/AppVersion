@@ -1446,6 +1446,20 @@ const VEEAM_HEADERS = {
 };
 const VEEAM_TARGET_RE = /Veeam\s+Backup\s*&(?:amp;)?\s*Replication/i;
 
+/* VMware Tools:官方 x64 安装包目录是标准静态目录列表(nginx autoindex),
+   实际只有一行文件,形如:
+     <a href="VMware-tools-13.1.10-25901045-x64.exe">VMware-tools-13.1.10-25901045-x64.exe</a>
+       <td>2026-11-24 09:32Z</td><td>150 MB</td>
+   版本取三段(13.1.10,与 VMware 官方发布名一致),build 仅用于挑选/命名安装包
+   —— 若用四段号,用户按官方名填 13.1.10 时会被误判为「有新版本」。 */
+const VMWARE_TOOLS_URL = "https://packages.vmware.com/tools/releases/latest/windows/x64/";
+const VMWARE_MAX_BYTES = 2 * 1024 * 1024;
+const VMWARE_HEADERS = {
+  accept: "text/html,application/xhtml+xml",
+  "user-agent": "Mozilla/5.0 (compatible; AppVersion/1.0; +https://appversion.kevinlidk.cn)",
+};
+const VMWARE_FILE_RE = /^VMware-tools-(\d+(?:\.\d+)+)-(\d+)-x64\.exe$/i;
+
 /* ── 「官方自查」内置预设 ──────────────────────────────────────
    每个预设描述一个应用官方版本源的抓取方式,前端在选中
    「官方自查」时列出、一键填入,用户不必手写 API 地址与字段路径。
@@ -1535,6 +1549,18 @@ const OFFICIAL_PRESETS = [
     ],
   },
   {
+    id: "vmware-tools",
+    name: "VMware Tools",
+    appUrl: VMWARE_TOOLS_URL,
+    iconUrl: "https://api.iconify.design/carbon/logo-vmware.svg",
+    mode: "vmware-tools-listing",
+    releaseUrl: VMWARE_TOOLS_URL,
+    note: {
+      zh: "读取官方 x64 安装包目录,取最新版本并自动填入安装包下载地址",
+      en: "Reads the official x64 installer listing and fills the latest package URL",
+    },
+  },
+  {
     id: "veeam-backup-replication",
     name: "Veeam Backup & Replication",
     appUrl: "https://www.veeam.com/products/downloads/latest-version.html?tab=current",
@@ -1598,6 +1624,7 @@ function fetchPresetLatest(preset, options = {}) {
   if (preset.mode === "tenable-json") return fetchTenableAgentsLatest();
   if (preset.mode === "zscaler-notes") return fetchZscalerLatest(options);
   if (preset.mode === "veeam-html") return fetchVeeamLatest();
+  if (preset.mode === "vmware-tools-listing") return fetchVmwareToolsLatest();
   throw new ApiError(`内置预设 ${preset.id} 的抓取方式未知`);
 }
 const CISCO_HEADERS = {
@@ -1916,6 +1943,73 @@ async function fetchVeeamLatest() {
     version: latest,
     releaseUrl: VEEAM_URL, // 指向官方「最新版本」下载页
     publishedAt,
+  };
+}
+
+/**
+ * VMware Tools:读取官方 x64 安装包目录列表,取最新安装包。
+ * 除版本号外同时返回下载候选,添加应用时可直接填入最新版安装包地址。
+ */
+async function fetchVmwareToolsLatest() {
+  let res;
+  try {
+    res = await fetchWithRetry(VMWARE_TOOLS_URL, { headers: VMWARE_HEADERS });
+  } catch (e) {
+    throw new ApiError(`VMware Tools 下载目录请求失败:${(e && e.message) || e}`, 502);
+  }
+  if (!res.ok) throw new ApiError(`VMware Tools 下载目录请求失败(HTTP ${res.status})`, 502);
+
+  const declared = Number(res.headers.get("content-length") || 0);
+  if (declared > VMWARE_MAX_BYTES) throw new ApiError("VMware Tools 目录响应过大,超出解析上限", 502);
+  const html = await res.text();
+  if (html.length > VMWARE_MAX_BYTES) throw new ApiError("VMware Tools 目录响应过大,超出解析上限", 502);
+
+  // 目录行:<a href="文件">文件</a> … <td>YYYY-MM-DD HH:MMZ</td><td>大小</td>
+  const rowRe = /<a href="([^"]+)">[^<]+<\/a><\/td><td>([^<]*)<\/td>/gi;
+  const files = [];
+  let m;
+  while ((m = rowRe.exec(html))) {
+    const href = m[1];
+    const name = decodeURIComponent(href.split("/").pop() || "");
+    const fm = name.match(VMWARE_FILE_RE);
+    if (!fm) continue;
+    files.push({
+      name,
+      url: new URL(href, VMWARE_TOOLS_URL).href,
+      version: fm[1],
+      build: Number(fm[2]) || 0,
+      dateText: (m[2] || "").trim(),
+    });
+  }
+
+  if (!files.length) {
+    throw new ApiError("未能从 VMware Tools 目录中解析出 x64 安装包(VMware-tools-<版本>-<build>-x64.exe),页面结构可能已变化", 502);
+  }
+
+  // 最高版本优先;同版本取更大的 build
+  files.sort((a, b) => compareVersions(a.version, b.version) || a.build - b.build);
+  const best = files[files.length - 1];
+
+  // 发布日期:目录里的 "2026-11-24 09:32Z"
+  let publishedAt = null;
+  const dm = best.dateText.match(/^(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}))?Z?$/);
+  if (dm) {
+    const d = new Date(`${dm[1]}T${dm[2] || "00:00"}:00Z`);
+    if (!Number.isNaN(d.getTime())) publishedAt = d.toISOString();
+  }
+
+  return {
+    version: best.version, // 三段版本(13.1.10),与官方发布名一致
+    releaseUrl: VMWARE_TOOLS_URL,
+    publishedAt,
+    // 供「自动检测」与刷新时更新下载菜单:直接指向该版本安装包
+    downloads: [{
+      name: best.name,
+      url: best.url,
+      arch: "x64",
+      kind: "exe",
+      score: 100,
+    }],
   };
 }
 
@@ -2810,6 +2904,9 @@ async function handleApi(request, env, pathname) {
       packageId: body.packageId,
       officialUrl: body.officialUrl,
       jsonPath: body.jsonPath,
+      // 预设型官方源(如 VMware Tools)靠预设 id 决定抓取方式
+      officialPreset: body.officialPreset,
+      presetOptions: body.presetOptions,
       version: body.version,
     });
     const out = { appUrl: "", downloadUrl: "", downloads: [], source: null };
@@ -2872,6 +2969,11 @@ async function handleApi(request, env, pathname) {
             : await fetchPresetLatest(preset, draft.presetOptions || {});
           out.detectedVersion = latest.version;
           out.downloadUrl = latest.releaseUrl || out.downloadUrl;
+          // 预设自身提供安装包时(如 VMware Tools),填入最新版安装包与候选菜单
+          if (Array.isArray(latest.downloads) && latest.downloads.length) {
+            out.downloads = latest.downloads;
+            out.downloadUrl = latest.downloads[0].url;
+          }
         } catch { /* 探测失败不阻断,用户仍可保存 */ }
         out.source = "official-preset";
       }

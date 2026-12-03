@@ -27,6 +27,7 @@ let ciscoMode = "ok"; // ok | blocked | garbage
 let tenableMode = "ok"; // ok | badjson | norel | empty
 let zscalerMode = "ok"; // ok | notfound-all | badjson | noentries
 let veeamMode = "ok"; // ok | notab | garbage
+let vmwareMode = "ok"; // ok | empty | multiple
 let wingetMode = "ok"; // ok | notfound
 const hookCalls = [];
 let wecomMode = "ok"; // ok | bizerror(HTTP 200 但业务 errcode 非 0)
@@ -180,6 +181,26 @@ globalThis.fetch = async (input, init) => {
       "ManifestType: installer",
     ].join("\n");
     return new Response(yaml, { status: 200, headers: { "content-type": "text/plain" } });
+  }
+  // VMware Tools 官方 x64 安装包目录(nginx autoindex)
+  if (u.startsWith("https://packages.vmware.com/tools/releases/latest/windows/x64/")) {
+    const row = (name, date, size) =>
+      '<tr><td><img src="data:image/gif;base64,R0lGOD" alt="DIR">&nbsp;' +
+      '<a href="' + name + '">' + name + '</a></td><td>' + date + '</td><td>' + size + '</td></tr>';
+    if (vmwareMode === "empty") {
+      return new Response('<html><body><table>' + row("README.txt", "2026-01-01 00:00Z", "1 KB") + '</table></body></html>',
+        { status: 200, headers: { "content-type": "text/html" } });
+    }
+    const rows = vmwareMode === "multiple"
+      // 同版本更大 build 应胜出;旧版本不得被选中
+      ? row("VMware-tools-13.0.9-25000000-x64.exe", "2026-06-01 00:00Z", "140 MB") +
+        row("VMware-tools-13.1.10-25901045-x64.exe", "2026-11-24 09:32Z", "150 MB") +
+        row("VMware-tools-13.1.10-25909999-x64.exe", "2026-11-25 10:00Z", "151 MB")
+      : row("VMware-tools-13.1.10-25901045-x64.exe", "2026-11-24 09:32Z", "150 MB");
+    return new Response('<html><body><table>' +
+      '<tr><th>Name</th><th>Last modified</th><th>Size</th></tr>' +
+      row("../", "-", "-") + rows + '</table></body></html>',
+      { status: 200, headers: { "content-type": "text/html" } });
   }
   // Veeam 最新版本下载页(HTML):Current/Previous 两个 tab 都在同一页
   if (u.startsWith("https://www.veeam.com/products/downloads/latest-version.html")) {
@@ -860,6 +881,72 @@ await test("官方自查:Veeam 页面结构异常时给出明确错误", async (
   if (!/Current versions|未能从 Veeam 下载页解析出/.test(msg)) throw new Error("无表格错误不符:" + msg);
 
   veeamMode = "ok";
+  await call("/api/apps/" + created.id, { method: "DELETE" });
+});
+
+await test("官方自查:VMware Tools 取最新安装包版本并自动带下载地址", async () => {
+  vmwareMode = "ok";
+  const d = await bodyOf(await call("/api/official-presets"));
+  const p = (d.presets || []).find((x) => x.id === "vmware-tools");
+  if (!p) throw new Error("预设列表缺少 vmware-tools");
+  assertEq(p.name, "VMware Tools", "名称");
+  assertEq(p.mode, "vmware-tools-listing", "抓取方式");
+  if (!p.iconUrl.includes("carbon/logo-vmware")) throw new Error("图标不符: " + p.iconUrl);
+
+  // 刷新:版本取三段,下载菜单直接给出该版本安装包
+  const created = await bodyOf(await call("/api/apps", post({
+    name: "VMware Tools", channel: "official", officialPreset: "vmware-tools", version: "13.1.10",
+  })));
+  const res = await call("/api/apps/" + created.id + "/refresh", { method: "POST" });
+  assertEq(res.status, 200, "状态码");
+  const app = await bodyOf(res);
+  assertEq(app.latestVersion, "13.1.10", "版本取三段(与官方发布名一致)");
+  if (!Array.isArray(app.downloads) || !app.downloads.length) throw new Error("缺少下载候选");
+  if (!/VMware-tools-13\.1\.10-25901045-x64\.exe$/.test(app.downloads[0].url)) {
+    throw new Error("下载候选不符: " + app.downloads[0].url);
+  }
+  assertEq(app.downloads[0].arch, "x64", "架构标记");
+  assertEq(app.downloadUrl, app.downloads[0].url, "未手动指定时下载地址取首选");
+  if (!app.publishedAt) throw new Error("应带发布日期");
+  await call("/api/apps/" + created.id, { method: "DELETE" });
+});
+
+await test("官方自查:VMware Tools 同版本取更大 build、旧版本不选中", async () => {
+  vmwareMode = "multiple";
+  const created = await bodyOf(await call("/api/apps", post({
+    name: "VMware 多包", channel: "official", officialPreset: "vmware-tools",
+  })));
+  const app = await bodyOf(await call("/api/apps/" + created.id + "/refresh", { method: "POST" }));
+  assertEq(app.latestVersion, "13.1.10", "版本");
+  if (!/25909999/.test(app.downloads[0].url)) throw new Error("应取同版本更大 build: " + app.downloads[0].url);
+  await call("/api/apps/" + created.id, { method: "DELETE" });
+});
+
+await test("detect-links:预设型官方源带上 officialPreset 时回填下载地址与候选", async () => {
+  vmwareMode = "ok";
+  const r = await bodyOf(await call("/api/apps/detect-links", post({
+    name: "VMware Tools", channel: "official", officialPreset: "vmware-tools",
+    officialUrl: "", jsonPath: "",
+  })));
+  assertEq(r.source, "official-preset", "来源标记");
+  assertEq(r.detectedVersion, "13.1.10", "探测到的版本");
+  if (!/VMware-tools-13\.1\.10-25901045-x64\.exe$/.test(r.downloadUrl || "")) {
+    throw new Error("下载地址未回填: " + r.downloadUrl);
+  }
+  if (!Array.isArray(r.downloads) || !r.downloads.length) throw new Error("候选列表未回填");
+  if (!r.appUrl.includes("packages.vmware.com")) throw new Error("官网未回填: " + r.appUrl);
+});
+
+await test("官方自查:VMware Tools 目录无匹配安装包时给出明确错误", async () => {
+  vmwareMode = "empty";
+  const created = await bodyOf(await call("/api/apps", post({
+    name: "VMware 异常", channel: "official", officialPreset: "vmware-tools",
+  })));
+  const res = await call("/api/apps/" + created.id + "/refresh", { method: "POST" });
+  assertEq(res.status, 502, "状态码");
+  const msg = (await bodyOf(res)).error || "";
+  if (!msg.includes("未能从 VMware Tools 目录中解析出")) throw new Error("错误信息不符:" + msg);
+  vmwareMode = "ok";
   await call("/api/apps/" + created.id, { method: "DELETE" });
 });
 

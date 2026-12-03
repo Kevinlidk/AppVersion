@@ -2768,6 +2768,11 @@ function applyPreset(id) {
   renderPresets();
   renderPresetOptions();
   syncChannelUi();
+  // 新增应用时选中预设即自动探测官网/下载地址(如 VMware Tools 直接填入最新安装包);
+  // 编辑已有应用不自动跑,避免覆盖用户保存过的地址
+  if (!editingId) {
+    setTimeout(() => { runDetectLinks(true); }, 60);
+  }
 }
 
 /** 预设可选项(OS / 版本线):选中带 options 的预设时渲染下拉,并拉取动态候选 */
@@ -2988,12 +2993,14 @@ bindBackdropClose(dlg);
 enhanceDialog(dlg, '#appForm input[name="name"]');
 
 /* 自动检测官网与下载地址:按当前表单里的渠道/仓库/包 ID 推导 */
-$("#detectLinksBtn").addEventListener("click", async () => {
+/** 执行一次自动检测并回填表单;silent=true 时不改按钮文案(供选中预设时自动调用) */
+async function runDetectLinks(silent = false) {
   const ch = form.channel.value;
   const btn = $("#detectLinksBtn");
-  btn.disabled = true;
-  const original = btn.textContent;
-  btn.textContent = t("detecting");
+  if (!silent) {
+    btn.disabled = true;
+    btn.textContent = t("detecting");
+  }
   try {
     const r = await api("/api/apps/detect-links", {
       method: "POST",
@@ -3004,6 +3011,9 @@ $("#detectLinksBtn").addEventListener("click", async () => {
         packageId: form.source.value.trim(),
         officialUrl: $("#officialUrlInput").value.trim(),
         jsonPath: $("#jsonPathInput").value.trim(),
+        // 预设型官方源(如 VMware Tools / Cisco)需带上预设 id 才能探测
+        officialPreset: ch === "official" ? selectedPreset : "",
+        presetOptions: ch === "official" && selectedPreset ? { ...presetOptions } : undefined,
         version: form.version.value.trim(),
       },
     });
@@ -3019,15 +3029,23 @@ $("#detectLinksBtn").addEventListener("click", async () => {
       pendingDownloads = Array.isArray(r.downloads) ? r.downloads : [];
       filled++;
     }
-    if (filled) toast(t("auto_filled", { n: filled }));
-    else toast(t("detect_fail"), "error");
+    if (!silent) {
+      if (filled) toast(t("auto_filled", { n: filled }));
+      else toast(t("detect_fail"), "error");
+    }
+    return filled;
   } catch (e) {
-    toast(e.message, "error");
+    if (!silent) toast(e.message, "error");
+    return 0;
   } finally {
-    btn.disabled = false;
-    btn.textContent = original;
+    if (!silent) {
+      btn.disabled = false;
+      btn.textContent = t("detect");
+    }
   }
-});
+}
+
+$("#detectLinksBtn").addEventListener("click", () => runDetectLinks(false));
 
 // 图标名简写 → Iconify 图标地址。
 // 用户在 icon-sets.iconify.design / yesicon.app 复制到的形如 `thesvg-color:vlc-media-player`,
