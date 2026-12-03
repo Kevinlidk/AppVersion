@@ -715,6 +715,16 @@
   #appForm > * { grid-column: 1 / -1; }
   /* 普通输入项可以两列并排 */
   #appForm > label:not(.check-row) { grid-column: auto; }
+  /* 显式占满整行(如两个 URL 字段,保证与官网地址等长) */
+  #appForm > label.full-row { grid-column: 1 / -1; }
+  /* 标签行右侧带小动作按钮(应用官网地址 + 自动检测) */
+  .label-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .label-head .detect-btn { min-height: 28px; padding: 0 10px; font-size: 12px; flex-shrink: 0; }
+  /* 带动作按钮的字段块:视觉与普通 label 保持一致(label → 标题行 + 输入框) */
+  .field-block { margin-top: 14px; }
+  .field-block .label-head label {
+    display: block; margin: 0; font-size: 13px; font-weight: 600; color: var(--muted);
+  }
   /* 表单较长(尤其官方自查有 7 个预设)时,操作按钮吸附在滚动区底部,不会滚丢 */
   #appForm > .dlg-actions {
     position: sticky; bottom: 0; margin-top: 12px;
@@ -971,17 +981,18 @@
          data-i18n-title="yesicon_title" title="打开 YesIcon 图标库">yesicon.app ↗</a>
       <span class="hint-inline" data-i18n-html="icon_paste_html">复制图标名(如 <code>thesvg-color:vlc-media-player</code>)粘贴到上方即可</span>
     </p>
-    <div class="field-row">
-      <label><span data-i18n="app_site">应用官网地址</span>
-        <input name="appUrl" id="appUrlInput" maxlength="500" autocapitalize="off" spellcheck="false" placeholder="https://example.com">
-      </label>
-      <button type="button" class="btn detect-btn" id="detectLinksBtn" data-i18n="detect" data-i18n-title="detect_title" title="根据当前应用信息自动获取官网与下载地址">自动检测</button>
+    <div class="field-block">
+      <div class="label-head">
+        <label for="appUrlInput" data-i18n="app_site">应用官网地址</label>
+        <button type="button" class="btn detect-btn" id="detectLinksBtn" data-i18n="detect" data-i18n-title="detect_title" title="根据当前应用信息自动获取官网与下载地址">自动检测</button>
+      </div>
+      <input name="appUrl" id="appUrlInput" maxlength="500" autocapitalize="off" spellcheck="false" placeholder="https://example.com">
     </div>
     <label class="check-row">
       <input type="checkbox" id="linkNameInput">
       <span data-i18n="link_name">在首页把应用名显示为可点击链接(新标签页打开官网)</span>
     </label>
-    <label><span data-i18n="download_url">最新版本下载地址</span>
+    <label class="full-row"><span data-i18n="download_url">最新版本下载地址</span>
       <input name="downloadUrl" id="downloadUrlInput" maxlength="500" autocapitalize="off" spellcheck="false" placeholder="https://example.com/app-setup.exe">
     </label>
     <label class="check-row">
