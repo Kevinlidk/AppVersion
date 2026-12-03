@@ -2661,6 +2661,9 @@ let officialPresets = [];
 /** 当前选中的预设 id(空 = 手动填写官方 API) */
 let selectedPreset = "";
 let presetOptions = {}; // 预设可选项(如 Zscaler 的 os / versionLine)
+// 自动探测的请求序号:弹窗重开/切换预设/清空预设都会自增,
+// 过期响应直接丢弃,避免上一次的 VMware 下载地址被写进新表单
+let detectSeq = 0;
 
 /** Cisco 专属渠道的固定来源页(与 Worker 端常量保持一致) */
 const CISCO_NOTES_URL =
@@ -2756,7 +2759,8 @@ function applyPreset(id) {
   const p = officialPresets.find((x) => x.id === id);
   if (!p) return;
   // 切到另一个预设时清空旧选项,由新预设的默认值接管
-  if (selectedPreset !== p.id) presetOptions = {};
+  const switched = selectedPreset !== p.id;
+  if (switched) presetOptions = {};
   selectedPreset = p.id;
   if (!form.name.value.trim()) form.name.value = p.name;
   $("#officialUrlInput").value = p.officialUrl || "";
@@ -2765,6 +2769,14 @@ function applyPreset(id) {
   const manual = p.mode !== "json";
   $("#officialUrlInput").readOnly = manual;
   $("#jsonPathInput").readOnly = manual;
+  // 换预设时清掉上一个应用自动填入的官网/下载地址与候选,
+  // 避免「选了 VMware 再选别的,下载地址还是 VMware 的 exe」
+  if (switched) {
+    detectSeq++;                       // 作废上一次未返回的探测
+    $("#appUrlInput").value = "";
+    $("#downloadUrlInput").value = "";
+    pendingDownloads = [];
+  }
   renderPresets();
   renderPresetOptions();
   syncChannelUi();
@@ -2817,10 +2829,15 @@ async function loadPresetOptions(id) {
 function clearPreset() {
   selectedPreset = "";
   presetOptions = {};
+  detectSeq++;                     // 作废未返回的探测
   $("#officialUrlInput").readOnly = false;
   $("#jsonPathInput").readOnly = false;
   $("#officialUrlInput").value = "";
   $("#jsonPathInput").value = "";
+  // 预设自动填入的官网/下载地址一并清掉,避免残留到手动模式
+  $("#appUrlInput").value = "";
+  $("#downloadUrlInput").value = "";
+  pendingDownloads = [];
   renderPresets();
   renderPresetOptions();
 }
@@ -2858,6 +2875,7 @@ function syncChannelUi() {
 }
 
 function openDialog(app) {
+  detectSeq++;                     // 作废上一个弹窗里未返回的探测
   editingId = app ? app.id : null;
   $("#dlgTitle").textContent = app ? t("dlg_edit") : t("dlg_add");
   form.name.value = app ? app.name : "";
@@ -2997,6 +3015,7 @@ enhanceDialog(dlg, '#appForm input[name="name"]');
 async function runDetectLinks(silent = false) {
   const ch = form.channel.value;
   const btn = $("#detectLinksBtn");
+  const mySeq = ++detectSeq;        // 本次请求的序号,返回时若已过期则丢弃
   if (!silent) {
     btn.disabled = true;
     btn.textContent = t("detecting");
@@ -3017,17 +3036,22 @@ async function runDetectLinks(silent = false) {
         version: form.version.value.trim(),
       },
     });
+    // 弹窗已重开 / 已换预设 / 已清空预设:这是过期响应,绝不能写进当前表单
+    if (mySeq !== detectSeq) return 0;
     let filled = 0;
-    if (r.appUrl) {
-      $("#appUrlInput").value = r.appUrl;
-      filled++;
-      // 官网有了,顺手打开「显示为链接」
-      if (!$("#linkNameInput").checked) $("#linkNameInput").checked = true;
+    // 静默模式严格跟随响应:探测不到就清空,避免上一个预设的地址残留
+    if (r.appUrl || silent) {
+      $("#appUrlInput").value = r.appUrl || "";
+      if (r.appUrl) {
+        filled++;
+        // 官网有了,顺手打开「显示为链接」
+        if (!$("#linkNameInput").checked) $("#linkNameInput").checked = true;
+      }
     }
-    if (r.downloadUrl) {
-      $("#downloadUrlInput").value = r.downloadUrl;
+    if (r.downloadUrl || silent) {
+      $("#downloadUrlInput").value = r.downloadUrl || "";
       pendingDownloads = Array.isArray(r.downloads) ? r.downloads : [];
-      filled++;
+      if (r.downloadUrl) filled++;
     }
     if (!silent) {
       if (filled) toast(t("auto_filled", { n: filled }));

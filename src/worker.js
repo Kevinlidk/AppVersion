@@ -662,10 +662,12 @@ function normalizeApp(input, base = {}) {
     out.downloads = [];
   }
   // 标记「下载地址是用户手动填的」:后续自动查询不会覆盖它。
-  // 同时提交了非空 downloads 视为来自自动检测,不算手动。
+  // 判据是「该 URL 是否属于自动检测得到的候选列表」——不能只看请求里有没有带
+  // downloads,因为 PUT 时 prev 的 downloads 会被合并进来,导致手填地址被误判为自动值。
   if (input.downloadUrl !== undefined) {
-    const autoDetected = Array.isArray(input.downloads) && input.downloads.length > 0;
-    out.manualDownloadUrl = Boolean(out.downloadUrl) && !autoDetected;
+    const list = Array.isArray(out.downloads) ? out.downloads : [];
+    const isCandidate = Boolean(out.downloadUrl) && list.some((d) => d && d.url === out.downloadUrl);
+    out.manualDownloadUrl = Boolean(out.downloadUrl) && !isCandidate;
   } else if (out.manualDownloadUrl === undefined) {
     out.manualDownloadUrl = false;
   }

@@ -971,6 +971,35 @@ await test("detect-links:VMware 同时给出官网与安装包下载地址(两�
   assertEq((r.downloads || []).length, 1, "候选一条");
 });
 
+await test("VMware Tools:自动填的下载地址随新版本同步更新,手填的不覆盖", async () => {
+  // 1) 自动检测得到的下载地址(downloadUrl 与 downloads 一致)→ 标记为非手动
+  vmwareMode = "ok";
+  const created = await bodyOf(await call("/api/apps", post({
+    name: "VMware 自动", channel: "official", officialPreset: "vmware-tools", version: "13.1.10",
+    downloadUrl: "https://packages.vmware.com/tools/releases/latest/windows/x64/VMware-tools-13.1.10-25901045-x64.exe",
+    downloads: [{
+      name: "VMware-tools-13.1.10-25901045-x64.exe",
+      url: "https://packages.vmware.com/tools/releases/latest/windows/x64/VMware-tools-13.1.10-25901045-x64.exe",
+      arch: "x64", kind: "exe", score: 100,
+    }],
+  })));
+  assertEq(created.manualDownloadUrl, false, "自动填入不算手动");
+
+  // 官方发布同版本更大 build → 刷新后下载地址跟着换
+  vmwareMode = "multiple";
+  const refreshed = await bodyOf(await call("/api/apps/" + created.id + "/refresh", { method: "POST" }));
+  if (!/25909999/.test(refreshed.downloadUrl)) throw new Error("下载地址未随版本更新: " + refreshed.downloadUrl);
+
+  // 2) 用户手动改成另一个域名 → 标记为手动,刷新不得覆盖
+  const manualUrl = "https://software.cdn-example.net/vmware/setup.exe";
+  await call("/api/apps/" + created.id, put({ downloadUrl: manualUrl }));
+  vmwareMode = "ok";
+  const after = await bodyOf(await call("/api/apps/" + created.id + "/refresh", { method: "POST" }));
+  assertEq(after.downloadUrl, manualUrl, "手填地址不被自动覆盖");
+  assertEq(after.latestVersion, "13.1.10", "版本仍正常刷新");
+  await call("/api/apps/" + created.id, { method: "DELETE" });
+});
+
 await test("官方自查:VMware Tools 目录无匹配安装包时给出明确错误", async () => {
   vmwareMode = "empty";
   const created = await bodyOf(await call("/api/apps", post({
