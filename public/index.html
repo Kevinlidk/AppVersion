@@ -2664,6 +2664,9 @@ let presetOptions = {}; // 预设可选项(如 Zscaler 的 os / versionLine)
 // 自动探测的请求序号:弹窗重开/切换预设/清空预设都会自增,
 // 过期响应直接丢弃,避免上一次的 VMware 下载地址被写进新表单
 let detectSeq = 0;
+// 应用名称是否仍为预设自动填入:用户一旦手动编辑就置 false,
+// 之后切预设/切渠道不再覆盖用户自己起的名字
+let nameAutoFilled = false;
 
 /** Cisco 专属渠道的固定来源页(与 Worker 端常量保持一致) */
 const CISCO_NOTES_URL =
@@ -2762,7 +2765,11 @@ function applyPreset(id) {
   const switched = selectedPreset !== p.id;
   if (switched) presetOptions = {};
   selectedPreset = p.id;
-  if (!form.name.value.trim()) form.name.value = p.name;
+  // 名称:空着或仍是上一个预设自动填的,才跟随新预设更新;用户改过的名字保留
+  if (!form.name.value.trim() || nameAutoFilled) {
+    form.name.value = p.name;
+    nameAutoFilled = true;
+  }
   $("#officialUrlInput").value = p.officialUrl || "";
   $("#jsonPathInput").value = p.jsonPath || "";
   // 专用抓取型预设没有 API 地址,输入框只读并给出说明
@@ -2838,6 +2845,11 @@ function clearPreset() {
   $("#appUrlInput").value = "";
   $("#downloadUrlInput").value = "";
   pendingDownloads = [];
+  // 名称若仍是预设自动填的,也清掉
+  if (nameAutoFilled) {
+    form.name.value = "";
+    nameAutoFilled = false;
+  }
   renderPresets();
   renderPresetOptions();
 }
@@ -2879,6 +2891,7 @@ function openDialog(app) {
   editingId = app ? app.id : null;
   $("#dlgTitle").textContent = app ? t("dlg_edit") : t("dlg_add");
   form.name.value = app ? app.name : "";
+  nameAutoFilled = false;
   form.channel.value = app ? app.channel : "github";
   form.source.value = app ? (app.repo || app.packageId || "") : "";
   $("#officialUrlInput").value = app ? (app.officialUrl || "") : "";
@@ -2896,6 +2909,8 @@ function openDialog(app) {
 
 // B4: 手动编辑下载地址时清空旧候选(自动检测的程序化赋值不触发 input 事件)
 $("#downloadUrlInput").addEventListener("input", () => { pendingDownloads = []; });
+// 手动改过应用名称后,该名字视为用户自定义,不再被预设/渠道切换覆盖
+form.name.addEventListener("input", () => { nameAutoFilled = false; });
   $("#linkNameInput").checked = app ? app.linkName === true : false;
   form.version.value = app ? (app.version || "") : "";
   form.note.value = app ? (app.note || "") : "";
@@ -2930,6 +2945,11 @@ form.channel.addEventListener("change", () => {
     $("#appUrlInput").value = "";
     $("#downloadUrlInput").value = "";
     pendingDownloads = [];
+    // 名称若还是预设自动填的,一并清空由用户自己填
+    if (nameAutoFilled) {
+      form.name.value = "";
+      nameAutoFilled = false;
+    }
   }
   syncChannelUi();
 });
