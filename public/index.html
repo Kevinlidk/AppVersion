@@ -703,6 +703,36 @@
     width: 19px; height: 19px; min-height: 0; margin: 0; padding: 0;
     accent-color: var(--accent); flex-shrink: 0;
   }
+  /* ── 添加/编辑应用弹窗:宽屏两列自适应,缩短纵向长度 ── */
+  #appDialog { width: min(920px, 94vw); }
+  #appForm {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: 18px; align-items: start;
+    /* 矮屏兜底:表单内部滚动,弹窗本身不做 overflow(避免影响弹窗内 toast 定位) */
+    max-height: 88vh; overflow-y: auto; padding-right: 4px;
+  }
+  /* 默认整行:标题、提示行、预设区、官网+检测、复选框、下载地址、按钮 */
+  #appForm > * { grid-column: 1 / -1; }
+  /* 普通输入项可以两列并排 */
+  #appForm > label:not(.check-row) { grid-column: auto; }
+  /* 表单较长(尤其官方自查有 7 个预设)时,操作按钮吸附在滚动区底部,不会滚丢 */
+  #appForm > .dlg-actions {
+    position: sticky; bottom: 0; margin-top: 12px;
+    padding: 12px 0 2px; background: var(--card);
+    border-top: 1px solid var(--border);
+  }
+  /* 官方自查区块内部同样两列(预设列表占整行) */
+  #officialFields {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: 18px; align-items: start;
+  }
+  #officialFields > * { grid-column: 1 / -1; }
+  #officialFields > label { grid-column: auto; }
+  @media (max-width: 720px) {
+    #appDialog { width: min(420px, 92vw); }
+    #appForm, #officialFields { grid-template-columns: minmax(0, 1fr); }
+    #appForm > *, #officialFields > * { grid-column: 1 / -1; }
+  }
   .hint { font-size: 12px; color: var(--muted); margin: 6px 0 0; }
   /* 外链行:图标库 / winget 仓库等辅助入口 */
   .link-row {
