@@ -24,6 +24,7 @@
     - **Zscaler Client Connector** —— 解析官方[年度 Release Summary](https://help.zscaler.com/zscaler-client-connector/client-connector-app-release-summary-2026)(同源数据接口 `/zapi/fetch-data`)。**年份由当前日期自动推导**,该年度文章尚未发布时自动回退上一年;选中后出现两个下拉:**操作系统**(默认 `Windows`,可选 Windows/macOS/iOS/Android/ChromeOS/Linux)与**应用版本线**(默认 `4.8`,候选从接口 `subordinateCategories` 动态读取,新增版本线无需改代码)。两项作为筛选参数随应用保存(`presetOptions`),修改后下次检查即按新条件取最新
     - **Veeam Backup & Replication** —— 解析官方[最新版本下载页](https://www.veeam.com/products/downloads/latest-version.html?tab=current)的表格 HTML。页面同时内嵌 Current 与 Previous 两个 tab 的内容,解析时**只在 `tab-current-versions` 区块内查找**,避免把历史版本当成最新;`Backup & Replication Console` / `Plug-In` 等衍生条目的版本号会被排除,只取备份服务本体;同时读取该行发布日期。页面结构变化、定位不到区块时给出明确错误
     - **VMware Tools** —— 读取官方 [x64 安装包目录](https://packages.vmware.com/tools/releases/latest/windows/x64/)(静态目录列表),取版本最高的 `VMware-tools-<版本>-<build>-x64.exe`;**版本号取三段**(如 `13.1.10`,与 VMware 官方发布名一致,避免用户按官方名填写却被四段号误判为有新版本),同版本时取更大的 build。**选中该内置应用会自动填入官网与当前最新版安装包下载地址**(下载菜单同时带入该 `.exe`,刷新时会随版本自动更新),无需手动复制链接
+    - **官网与下载地址是两个互相独立的字段** —— 允许不同域名,系统不做任何域名关联校验、也不会用一个推导另一个;「自动检测」**只在预设真的提供安装包时**才填入下载地址(如 VMware Tools 的 `.exe`),只解析发布说明/来源页的预设(如 Cisco、Veeam、Zscaler)只填官网,下载地址保持为空由你自行填写
     - 想新增内置应用?在 `src/worker.js` 的 `OFFICIAL_PRESETS` 数组里加一条配置即可(前端通过 `GET /api/official-presets` 动态读取,无需改前端);仍可随时点「改为手动填写」回到自定义 API 模式
     - 旧版独立的 `cisco` 渠道已并入此列表:历史数据在读取时自动迁移为 `official` + `officialPreset`,无需手工处理
   - **手动维护**:官网无查询途径的应用直接手动记录版本号
@@ -410,7 +411,7 @@ npm install
 npm run dev      # 注入 KV 后启动 wrangler dev,地址 http://localhost:8787(需 .dev.vars 中有 KV_NAMESPACE_ID)
 npm run serve    # 或用轻量预览服务器(KV 内存模拟,GitHub/Chocolatey 返回示例数据;
                  #   curl -X POST http://127.0.0.1:8799/__run-check 可手动触发一次定时检查)
-npm test         # API + 定时推送冒烟测试(离线,111 项)
+npm test         # API + 定时推送冒烟测试(离线,114 项)
 ```
 
 > 本地预览也可传入真实环境变量以验证完整链路,例如:

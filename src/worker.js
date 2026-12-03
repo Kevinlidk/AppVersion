@@ -2959,8 +2959,10 @@ async function handleApi(request, env, pathname) {
     } else if (draft.channel === "official" && draft.officialPreset) {
       const preset = findOfficialPreset(draft.officialPreset);
       if (preset) {
+        // 官网与下载地址是两个独立字段,可能完全不同域:
+        // 官网只用预设声明的 appUrl;下载地址只在预设真的提供安装包时填,
+        // 绝不把「来源页/发布说明页」当成下载地址塞进去
         out.appUrl = preset.appUrl || "";
-        out.downloadUrl = preset.releaseUrl || preset.officialUrl || "";
         out.iconUrl = preset.iconUrl || "";
         out.name = preset.name;
         try {
@@ -2968,8 +2970,6 @@ async function handleApi(request, env, pathname) {
             ? await fetchOfficialLatest({ officialUrl: preset.officialUrl, jsonPath: preset.jsonPath })
             : await fetchPresetLatest(preset, draft.presetOptions || {});
           out.detectedVersion = latest.version;
-          out.downloadUrl = latest.releaseUrl || out.downloadUrl;
-          // 预设自身提供安装包时(如 VMware Tools),填入最新版安装包与候选菜单
           if (Array.isArray(latest.downloads) && latest.downloads.length) {
             out.downloads = latest.downloads;
             out.downloadUrl = latest.downloads[0].url;

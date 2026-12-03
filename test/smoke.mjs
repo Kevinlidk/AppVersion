@@ -937,6 +937,40 @@ await test("detect-links:预设型官方源带上 officialPreset 时回填下载
   if (!r.appUrl.includes("packages.vmware.com")) throw new Error("官网未回填: " + r.appUrl);
 });
 
+await test("字段独立性:官网与下载地址可不同域名,互不推导", async () => {
+  // 保存时不做域名关联校验:官网 A 域、下载 B 域均应接受
+  const created = await bodyOf(await call("/api/apps", post({
+    name: "跨域应用", channel: "manual", version: "1.0.0",
+    appUrl: "https://vendor.example.com/product",
+    downloadUrl: "https://cdn.example-cdn.net/files/setup.exe",
+  })));
+  assertEq(created.appUrl, "https://vendor.example.com/product", "官网保留");
+  assertEq(created.downloadUrl, "https://cdn.example-cdn.net/files/setup.exe", "下载地址保留(不同域)");
+  await call("/api/apps/" + created.id, { method: "DELETE" });
+});
+
+await test("detect-links:预设无安装包时只填官网,下载地址保持为空", async () => {
+  // Cisco 预设仅解析 Release Notes,没有安装包 → 下载地址不应被来源页顶替
+  const r = await bodyOf(await call("/api/apps/detect-links", post({
+    name: "Cisco", channel: "official", officialPreset: "cisco-secure-client",
+  })));
+  assertEq(r.source, "official-preset", "来源标记");
+  if (!String(r.appUrl).includes("cisco.com")) throw new Error("官网未填: " + r.appUrl);
+  assertEq(r.downloadUrl, "", "无安装包时下载地址必须为空(不得用来源页填充)");
+  assertEq((r.downloads || []).length, 0, "无安装包时候选为空");
+});
+
+await test("detect-links:VMware 同时给出官网与安装包下载地址(两个独立字段)", async () => {
+  vmwareMode = "ok";
+  const r = await bodyOf(await call("/api/apps/detect-links", post({
+    name: "VMware Tools", channel: "official", officialPreset: "vmware-tools",
+  })));
+  assertEq(r.appUrl, "https://packages.vmware.com/tools/releases/latest/windows/x64/", "官网为目录页");
+  if (!/\.exe$/.test(r.downloadUrl || "")) throw new Error("下载地址应为安装包: " + r.downloadUrl);
+  if (r.appUrl === r.downloadUrl) throw new Error("两个字段不应被强制写成同一个值");
+  assertEq((r.downloads || []).length, 1, "候选一条");
+});
+
 await test("官方自查:VMware Tools 目录无匹配安装包时给出明确错误", async () => {
   vmwareMode = "empty";
   const created = await bodyOf(await call("/api/apps", post({
